@@ -19,7 +19,7 @@ request; the release train tags this repository, and the bundle pins the tag.
 
 This repository also holds the adapter that speaks lemonfiber's `proxy.front`
 contract in front of Caddy: a Rust crate built on the core's adapter kit, into
-the image `ghcr.io/lemonfiber/caddy-adapter`, published from every commit on
+the image `ghcr.io/lemonfiber-plugins/caddy`, published from every commit on
 `main` and from each tag the release train cuts. It writes the routes and
 certificates the core hands it as `caddy.json` into Caddy's configuration
 directory, which it shares and Caddy only reads, and the core restarts Caddy to
