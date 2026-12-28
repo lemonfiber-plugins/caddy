@@ -5,7 +5,8 @@ use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_ports::http::{Http, Request, Response, Unreachable};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Route, Routing, Tls};
 
-use super::{config, Caddy, CONFIGURATION, SERVICE, TABLE};
+use super::written::Record;
+use super::{config, unrouted, Caddy, CHANGED, CONFIGURATION, SERVICE, SHIPPED, TABLE, UNREAD};
 use crate::adapter::SERVING;
 
 /// Caddy's plain HTTP, redirecting its front where it answers and reached by nothing where
@@ -220,19 +221,6 @@ async fn a_table_that_is_a_link_or_not_a_plain_file_is_refused_naming_it() {
 }
 
 #[tokio::test]
-async fn a_table_with_no_configuration_beside_it_is_refused() {
-    let directory = Directory::new("unconfigured");
-    let caddy = caddy(&directory.0);
-    assert!(caddy.apply(&table()).await.is_ok());
-    let _ = std::fs::remove_file(directory.0.join(CONFIGURATION));
-
-    assert!(matches!(
-        caddy.routing().await,
-        Err(Failure::Refused { .. })
-    ));
-}
-
-#[tokio::test]
 async fn every_refusal_of_a_table_says_what_it_refused() {
     let directory = Directory::new("refusals");
     let caddy = caddy(&directory.0);
@@ -278,40 +266,171 @@ async fn every_refusal_of_a_table_says_what_it_refused() {
     assert!(directory.file(CONFIGURATION).is_empty());
 }
 
-#[tokio::test]
-async fn a_table_written_by_hand_that_no_configuration_could_carry_is_refused() {
-    let directory = Directory::new("handwritten");
-    let mut unnamed = table();
-    unnamed.routes = vec![Route {
-        name: "*.home.example".to_owned(),
-        host: "door".to_owned(),
-        port: 8096,
+/// Another table than [`table`], as a service added leaves it.
+fn grown() -> Routing {
+    let mut grown = table();
+    grown.tls = Tls::Files {
+        certificate: "home.pem".to_owned(),
+        key: "home.key".to_owned(),
+    };
+    grown.routes.push(Route {
+        name: "listen.home.example".to_owned(),
+        host: "records".to_owned(),
+        port: 4533,
         lan: None,
-    }];
-    let _ = std::fs::write(
-        directory.0.join(TABLE),
-        serde_json::to_vec(&unnamed).unwrap_or_default(),
-    );
+    });
+    grown
+}
 
-    let refused = caddy(&directory.0).routing().await;
+/// The record and the configuration in a directory, each none where it is not there.
+type Files = (Option<String>, Option<String>);
 
-    assert!(
-        matches!(&refused, Err(Failure::Refused { detail, .. }) if detail.contains("not a plain DNS name")),
-        "{refused:?}"
-    );
+fn files(directory: &Directory) -> Files {
+    let read = |name: &str| std::fs::read_to_string(directory.0.join(name)).ok();
+    (read(TABLE), read(CONFIGURATION))
+}
+
+fn put(directory: &Directory, (record, configuration): &Files) {
+    for (name, held) in [(TABLE, record), (CONFIGURATION, configuration)] {
+        let at = directory.0.join(name);
+        let _ = match held {
+            Some(held) => std::fs::write(at, held),
+            None => std::fs::remove_file(at),
+        };
+    }
+}
+
+fn shipped() -> Option<String> {
+    std::str::from_utf8(SHIPPED).ok().map(str::to_owned)
+}
+
+/// Every state lemonfiber itself leaves the files in with [`grown`] written last, and what
+/// each answers: the write of it over [`table`] cut off before the first file, between the
+/// two and after the second, the plugin removed and installed again, and the configuration
+/// gone.
+async fn own_states(directory: &Directory) -> Vec<(Files, Routing)> {
+    put(directory, &(None, shipped()));
+    let caddy = caddy(&directory.0);
+    assert!(caddy.apply(&table()).await.is_ok());
+    let old = files(directory);
+    assert!(caddy.apply(&grown()).await.is_ok());
+    let new = files(directory);
+    let unfinished = unrouted(grown().tls);
+    vec![
+        (old.clone(), table()),
+        ((new.0.clone(), old.1), unfinished.clone()),
+        (new.clone(), grown()),
+        ((new.0.clone(), shipped()), unfinished.clone()),
+        ((new.0, None), unfinished),
+    ]
+}
+
+fn refused_as<T>(answered: &Result<T, Failure>, said: &str) -> bool {
+    matches!(answered, Err(Failure::Refused { detail, .. }) if detail == said)
 }
 
 #[tokio::test]
-async fn a_configuration_that_is_not_json_is_refused() {
-    let directory = Directory::new("unjson");
+async fn every_state_lemonfiber_leaves_the_files_in_takes_the_next_table_whole() {
+    let directory = Directory::new("own-states");
+    let caddy = caddy(&directory.0);
+
+    for (left, answers) in own_states(&directory).await {
+        for next in [table(), grown(), unrouted(Tls::Automatic)] {
+            put(&directory, &left);
+            let _ = std::fs::write(directory.0.join(format!(".{TABLE}.writing")), "{\"table\":");
+            assert_eq!(caddy.routing().await.ok().as_ref(), Some(&answers));
+            assert!(matches!(caddy.apply(&next).await, Ok(Applied::OnRestart)));
+            assert_eq!(caddy.routing().await.ok(), Some(next));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reload_finishes_the_table_written_last() {
+    let directory = Directory::new("reload-finishes");
+    let caddy = caddy(&directory.0);
+
+    for (left, _) in own_states(&directory).await.into_iter().skip(1) {
+        put(&directory, &left);
+        assert!(matches!(caddy.reload().await, Ok(Applied::OnRestart)));
+        assert_eq!(caddy.routing().await.ok(), Some(grown()));
+    }
+}
+
+#[tokio::test]
+async fn a_first_write_cut_off_is_finished_by_the_next() {
+    let directory = Directory::new("first-cut-off");
+    let caddy = caddy(&directory.0);
+    let before = "{\"apps\":{}}".to_owned();
+    put(&directory, &(None, Some(before.clone())));
+    assert!(caddy.apply(&table()).await.is_ok());
+    let record = files(&directory).0;
+
+    for next in [grown(), table()] {
+        put(&directory, &(record.clone(), Some(before.clone())));
+        assert_eq!(caddy.routing().await.ok(), Some(unrouted(Tls::Automatic)));
+        assert!(caddy.apply(&next).await.is_ok());
+        assert_eq!(caddy.routing().await.ok(), Some(next));
+    }
+}
+
+#[tokio::test]
+async fn a_write_cut_off_over_one_cut_off_is_finished_by_the_next() {
+    let directory = Directory::new("cut-off-twice");
     let caddy = caddy(&directory.0);
     assert!(caddy.apply(&table()).await.is_ok());
-    let _ = std::fs::write(directory.0.join(CONFIGURATION), "{");
+    let held = files(&directory).1;
 
-    let refused = caddy.routing().await;
+    for next in [grown(), unrouted(Tls::Automatic), grown()] {
+        assert!(caddy.apply(&next).await.is_ok());
+        assert_eq!(caddy.routing().await.ok(), Some(next));
+        let record = files(&directory).0;
+        put(&directory, &(record, held.clone()));
+        assert!(caddy.routing().await.is_ok_and(|now| now.routes.is_empty()));
+    }
+}
 
-    assert!(
-        matches!(&refused, Err(Failure::Refused { detail, .. }) if detail.contains("could not be read")),
-        "{refused:?}"
-    );
+#[tokio::test]
+async fn a_file_changed_by_hand_is_refused_in_every_state_and_the_way_on_works() {
+    let directory = Directory::new("states-edited");
+    let caddy = caddy(&directory.0);
+    let edited = |held: &Option<String>| held.as_ref().map(|held| format!("{held} "));
+
+    for (left, _) in own_states(&directory).await {
+        let record = left.0.as_ref().map(|held| held.replace("door", "theirs"));
+        assert_ne!(record, left.0);
+        let edits = [
+            ((record, left.1.clone()), UNREAD),
+            ((left.0.clone(), edited(&left.1)), CHANGED),
+            ((left.0.clone(), Some("{}".to_owned())), CHANGED),
+            ((Some("{}".to_owned()), left.1.clone()), UNREAD),
+        ];
+        for (changed, said) in edits.into_iter().filter(|(changed, _)| *changed != left) {
+            put(&directory, &changed);
+
+            assert!(refused_as(&caddy.routing().await, said));
+            assert!(refused_as(&caddy.apply(&grown()).await, said));
+            assert!(refused_as(&caddy.reload().await, said));
+            assert_eq!(files(&directory), changed);
+
+            put(&directory, &(None, changed.1));
+            assert_eq!(caddy.routing().await.ok(), Some(unrouted(Tls::Automatic)));
+            assert!(caddy.apply(&grown()).await.is_ok());
+            assert_eq!(caddy.routing().await.ok(), Some(grown()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_an_adapter_rendering_it_otherwise_wrote_is_written_again() {
+    let directory = Directory::new("rendered-otherwise");
+    let caddy = caddy(&directory.0);
+    let otherwise = "{\"apps\":{}}";
+    let record = Record::of(grown(), otherwise.as_bytes(), None);
+    let record = serde_json::to_string(&record).ok();
+    put(&directory, &(record, Some(otherwise.to_owned())));
+
+    assert_eq!(caddy.routing().await.ok(), Some(unrouted(grown().tls)));
+    assert!(caddy.apply(&grown()).await.is_ok());
+    assert_eq!(caddy.routing().await.ok(), Some(grown()));
 }
