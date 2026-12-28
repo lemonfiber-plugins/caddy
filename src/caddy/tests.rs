@@ -265,7 +265,7 @@ async fn every_refusal_of_a_table_says_what_it_refused() {
         (unported, "not a port a service answers on"),
         (
             shared,
-            "a port two routes, or a route and Caddy's own names, answer on",
+            "a port two routes, or a route and Caddy itself, answer on",
         ),
         (outside, "not a plain file beneath"),
     ] {

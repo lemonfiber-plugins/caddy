@@ -25,12 +25,21 @@ pub const HTTP_PORT: u16 = 8080;
 /// The port Caddy answers HTTPS on inside its container.
 pub const HTTPS_PORT: u16 = 8443;
 
+/// The port Caddy answers its metrics on inside its container, which no route is made to.
+pub const METRICS_PORT: u16 = 9180;
+
+/// The path Caddy answers its metrics at.
+pub const METRICS_PATH: &str = "/metrics";
+
 /// The files beneath the configuration directory that are the adapter's own, which a
 /// certificate may never be read from.
 pub const OWN: [&str; 2] = ["caddy.json", "routing.json"];
 
 /// The one server every route is a route of.
 const SERVER: &str = "lemonfiber";
+
+/// The server answering Caddy's metrics alone.
+const METRICS_SERVER: &str = "lemonfiber-metrics";
 
 /// What the server answering a route on a port by no name is called, before the port.
 const LAN_SERVER: &str = "lemonfiber-lan-";
@@ -62,8 +71,8 @@ pub enum Refused {
     Unhosted(String),
     /// A port that no service answers on.
     Unported(u16),
-    /// A port two routes answer on by no name, or one Caddy answers names on, which one
-    /// of them would take from the other.
+    /// A port two routes answer on by no name, or one Caddy answers names or its metrics
+    /// on, which one of them would take from the other.
     Shared(u16),
 }
 
@@ -109,12 +118,14 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
     }
     let mut servers = serde_json::Map::new();
     servers.insert(SERVER.to_owned(), server);
+    servers.insert(METRICS_SERVER.to_owned(), metrics_server());
     servers.extend(lan);
     apps.insert(
         "http".to_owned(),
         json!({
             "http_port": HTTP_PORT,
             "https_port": HTTPS_PORT,
+            "metrics": {},
             "servers": servers,
         }),
     );
@@ -134,6 +145,19 @@ fn route(route: &Route) -> Result<Value, Refused> {
     }))
 }
 
+/// The server answering how much Caddy serves, over plain HTTP at one path alone.
+fn metrics_server() -> Value {
+    json!({
+        "listen": [format!(":{METRICS_PORT}")],
+        "automatic_https": { "disable": true },
+        "routes": [{
+            "match": [{ "path": [METRICS_PATH] }],
+            "handle": [{ "handler": "metrics" }],
+            "terminal": true,
+        }],
+    })
+}
+
 /// A server of its own for each route the table answers on a port by no name, listening
 /// on that port over plain HTTP and forwarding everything to the route's service.
 fn lan_servers(table: &Routing) -> Result<serde_json::Map<String, Value>, Refused> {
@@ -146,7 +170,7 @@ fn lan_servers(table: &Routing) -> Result<serde_json::Map<String, Value>, Refuse
             return Err(Refused::Unported(port));
         }
         let name = format!("{LAN_SERVER}{port}");
-        if [HTTP_PORT, HTTPS_PORT].contains(&port) || servers.contains_key(&name) {
+        if [HTTP_PORT, HTTPS_PORT, METRICS_PORT].contains(&port) || servers.contains_key(&name) {
             return Err(Refused::Shared(port));
         }
         servers.insert(

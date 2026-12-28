@@ -322,13 +322,17 @@ fn a_route_answered_on_a_port_is_a_plain_http_server_of_its_own_forwarding_every
         config
             .pointer("/apps/http/servers")
             .and_then(serde_json::Value::as_object)
-            .map(serde_json::Map::len),
-        Some(2)
+            .map(|servers| servers.keys().cloned().collect::<Vec<_>>()),
+        Some(vec![
+            "lemonfiber".to_owned(),
+            "lemonfiber-lan-5055".to_owned(),
+            "lemonfiber-metrics".to_owned(),
+        ])
     );
 }
 
 #[test]
-fn a_table_answering_no_route_on_a_port_has_the_one_server() {
+fn a_table_answering_no_route_on_a_port_has_the_one_server_beside_the_metrics() {
     let config = rendered(&table(Tls::Automatic)).unwrap_or_default();
 
     assert_eq!(
@@ -336,13 +340,16 @@ fn a_table_answering_no_route_on_a_port_has_the_one_server() {
             .pointer("/apps/http/servers")
             .and_then(serde_json::Value::as_object)
             .map(|servers| servers.keys().cloned().collect::<Vec<_>>()),
-        Some(vec!["lemonfiber".to_owned()])
+        Some(vec![
+            "lemonfiber".to_owned(),
+            "lemonfiber-metrics".to_owned()
+        ])
     );
 }
 
 #[test]
-fn a_port_two_routes_or_caddys_own_names_answer_on_is_refused() {
-    for (first, second) in [(5055, 5055), (5055, 8080), (5055, 8443)] {
+fn a_port_two_routes_or_caddy_itself_answer_on_is_refused() {
+    for (first, second) in [(5055, 5055), (5055, 8080), (5055, 8443), (5055, 9180)] {
         let routing = Routing {
             tls: Tls::Automatic,
             routes: vec![
