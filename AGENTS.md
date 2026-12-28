@@ -47,6 +47,11 @@ says how the catalogue pins this repository and how lemonfiber carries it.
   (`ARCH-R341`), so the core restarts Caddy to take a table up. A
   configuration that is not the one rendered from the table is refused, not
   served.
+- **Caddy answers its metrics on 9180 alone**, a server of their own with one
+  path, which lemonfiber publishes on loopback and no route is made to. A
+  table naming 9180 as a `lan` port is refused. `caddy_reverse_proxy_upstreams_healthy`
+  is not declared: with no health check configured, Caddy says 1 for a service
+  that is not there.
 - **Every value is held to its grammar before anything is written**: a name is
   a DNS name, never a wildcard and never the name of two routes; a host is a DNS
   name or an IPv4 address; a port is not zero; a certificate or key is a plain

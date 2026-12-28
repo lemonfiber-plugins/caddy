@@ -98,6 +98,69 @@ fn caddys_admin_api_is_off_in_every_configuration_it_can_start_from() {
 }
 
 #[test]
+fn caddys_metrics_are_answered_on_the_declared_port_and_path_alone_in_every_configuration() {
+    use caddy_adapter::caddy::config::{rendered, METRICS_PATH, METRICS_PORT};
+
+    let caddy = service(&manifest().parse().unwrap_or_default(), "caddy");
+    let metrics = caddy
+        .get("metrics")
+        .and_then(Value::as_table)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        metrics.get("port").and_then(Value::as_integer),
+        Some(i64::from(METRICS_PORT))
+    );
+    assert_eq!(
+        metrics.get("path").and_then(Value::as_str),
+        Some(METRICS_PATH)
+    );
+
+    let starting: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/config/caddy/caddy.json"
+        ))
+        .unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    let written = rendered(&lemonfiber_ports::service::Routing {
+        tls: lemonfiber_ports::service::Tls::Automatic,
+        routes: Vec::new(),
+    })
+    .unwrap_or_default();
+    for configuration in [starting, written] {
+        assert_eq!(
+            configuration.pointer("/apps/http/metrics"),
+            Some(&serde_json::json!({}))
+        );
+        let answering: Vec<(String, serde_json::Value)> = configuration
+            .pointer("/apps/http/servers")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, server)| server.to_string().contains("\"handler\":\"metrics\""))
+            .map(|(name, server)| (name.clone(), server.clone()))
+            .collect();
+        assert_eq!(
+            answering,
+            [(
+                "lemonfiber-metrics".to_owned(),
+                serde_json::json!({
+                    "listen": [format!(":{METRICS_PORT}")],
+                    "automatic_https": { "disable": true },
+                    "routes": [{
+                        "match": [{ "path": [METRICS_PATH] }],
+                        "handle": [{ "handler": "metrics" }],
+                        "terminal": true,
+                    }],
+                })
+            )]
+        );
+    }
+}
+
+#[test]
 fn caddy_starts_from_no_caddyfile() {
     assert!(!std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

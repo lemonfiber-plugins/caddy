@@ -29,6 +29,7 @@ built_on    = { image = "caddy", release = "2.11.9" }
 user_mode   = "uid"
 config_path = "/etc/caddy"
 config_ro   = true
+metrics     = { port = 9180, path = "/metrics", series = ["caddy_http_requests_total", "caddy_http_requests_in_flight", "caddy_config_last_reload_successful"] }
 
 [[service.publish]]
 port    = 443
