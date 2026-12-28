@@ -6,6 +6,7 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs plugin.toml ./
 COPY src ./src
+COPY config ./config
 RUN cargo build --release --locked --bin caddy-adapter \
     && cp target/release/caddy-adapter /caddy-adapter
 

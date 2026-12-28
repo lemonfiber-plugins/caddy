@@ -4,8 +4,13 @@
 //! beside it, into Caddy's configuration directory, which it shares and Caddy only
 //! reads. Caddy takes a table once it starts again, so `apply` and `reload` answer that
 //! it is in force on a restart, which the core then makes.
+//!
+//! A configuration that is lemonfiber's own but not the one of the table last written, as a
+//! write cut off or a plugin removed and installed again leaves it, answers no route, so
+//! the core applies the table again. One changed by hand is refused and never written over.
 
 pub mod config;
+pub mod written;
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +19,9 @@ use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared};
 use lemonfiber_ports::http::{Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
-use serde_json::Value;
 
 use self::config::Refused;
+use self::written::Record;
 
 /// What a failure names Caddy as.
 pub const SERVICE: &str = "Caddy";
@@ -29,6 +34,20 @@ const MODE: u32 = 0o644;
 
 /// The table the configuration was written from, beside it.
 pub const TABLE: &str = "routing.json";
+
+/// The configuration the plugin ships, which Caddy starts from once it is installed.
+pub const SHIPPED: &[u8] = include_bytes!("../config/caddy/caddy.json");
+
+/// What a refusal of a file changed by hand says: which file, and how to go on. The names are
+/// those the operator sees, beneath lemonfiber's stack directory.
+pub const CHANGED: &str = "config/caddy/caddy.json was changed by something other than \
+    lemonfiber. To keep your change, leave it; lemonfiber then changes no routes. To let \
+    lemonfiber write it again, delete routing.json beside it and run `lemonfiber seed`.";
+
+/// What a refusal of a record that was changed, or that this adapter did not write, says.
+pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes it, so \
+    lemonfiber changes no routes. To go on, delete it and run `lemonfiber seed`: lemonfiber \
+    then writes it and caddy.json again.";
 
 /// One Caddy, told what to serve through its configuration directory.
 pub struct Caddy {
@@ -72,25 +91,61 @@ impl Caddy {
             .map_err(unshared)
     }
 
-    /// The table last written, or none where nothing was.
-    async fn written(&self) -> Result<Option<Routing>, Failure> {
-        self.read(TABLE)
-            .await?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| refused("the table written could not be read"))
-            })
-            .transpose()
+    /// How far the table last written stands in Caddy's configuration directory.
+    async fn standing(&self) -> Result<Standing, Failure> {
+        let Some(bytes) = self.read(TABLE).await? else {
+            return Ok(Standing::Unwritten);
+        };
+        let record = Record::read(&bytes).ok_or_else(|| refused(UNREAD))?;
+        let Some(held) = self.read(CONFIGURATION).await? else {
+            return Ok(Standing::Unfinished(record.table()));
+        };
+        let wrote = record.wrote(&held);
+        if !(wrote || record.replaces(&held) || held == SHIPPED) {
+            return Err(refused(CHANGED));
+        }
+        let table = record.table();
+        Ok(if wrote && rendered(&table).is_ok_and(|now| now == held) {
+            Standing::Written(table)
+        } else {
+            Standing::Unfinished(table)
+        })
     }
 
-    /// The configuration in Caddy's configuration directory.
-    async fn configuration(&self) -> Result<Value, Failure> {
-        let bytes = self
-            .read(CONFIGURATION)
-            .await?
-            .ok_or_else(|| refused("its configuration is not there"))?;
-        serde_json::from_slice(&bytes).map_err(|_| refused("its configuration could not be read"))
+    /// The configuration a write replaces, or none where there is no plain file there.
+    async fn replaced(&self) -> Result<Option<Vec<u8>>, Failure> {
+        match self.read(CONFIGURATION).await {
+            Err(Failure::Refused { .. }) => Ok(None),
+            read => read,
+        }
     }
+}
+
+/// How far a table stands in Caddy's configuration directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Standing {
+    /// None was written.
+    Unwritten,
+    /// This one, whole.
+    Written(Routing),
+    /// This one was written last, and the configuration there is lemonfiber's own but not
+    /// the one of it.
+    Unfinished(Routing),
+}
+
+/// The table answering no name, its certificates held as `tls` says.
+fn unrouted(tls: Tls) -> Routing {
+    Routing {
+        tls,
+        routes: Vec::new(),
+    }
+}
+
+/// The configuration Caddy loads to serve `table`, as it is written.
+fn rendered(table: &Routing) -> Result<Vec<u8>, Failure> {
+    config::rendered(table)
+        .map(|configuration| serde_json::to_vec_pretty(&configuration).unwrap_or_default())
+        .map_err(|why| refused(&said(&why)))
 }
 
 /// A plain `GET` of the front of what `serving` reaches.
@@ -108,14 +163,13 @@ fn front(serving: &Endpoint) -> Request {
 #[async_trait]
 impl Proxying for Caddy {
     async fn apply(&self, table: &Routing) -> Result<Applied, Failure> {
-        let configuration = config::rendered(table).map_err(|why| refused(&said(&why)))?;
-        self.put(TABLE, serde_json::to_vec(table).unwrap_or_default())
+        let configuration = rendered(table)?;
+        self.standing().await?;
+        let replaced = self.replaced().await?;
+        let record = Record::of(table.clone(), &configuration, replaced.as_deref());
+        self.put(TABLE, serde_json::to_vec(&record).unwrap_or_default())
             .await?;
-        self.put(
-            CONFIGURATION,
-            serde_json::to_vec_pretty(&configuration).unwrap_or_default(),
-        )
-        .await?;
+        self.put(CONFIGURATION, configuration).await?;
         if &self.routing().await? == table {
             Ok(Applied::OnRestart)
         } else {
@@ -124,24 +178,18 @@ impl Proxying for Caddy {
     }
 
     async fn routing(&self) -> Result<Routing, Failure> {
-        let Some(table) = self.written().await? else {
-            return Ok(Routing {
-                tls: Tls::Automatic,
-                routes: Vec::new(),
-            });
-        };
-        let rendered = config::rendered(&table).map_err(|why| refused(&said(&why)))?;
-        if self.configuration().await? == rendered {
-            Ok(table)
-        } else {
-            Err(refused(
-                "its configuration is not the one written from the table",
-            ))
-        }
+        Ok(match self.standing().await? {
+            Standing::Unwritten => unrouted(Tls::Automatic),
+            Standing::Written(table) => table,
+            Standing::Unfinished(table) => unrouted(table.tls),
+        })
     }
 
     async fn reload(&self) -> Result<Applied, Failure> {
-        self.routing().await.map(|_| Applied::OnRestart)
+        match self.standing().await? {
+            Standing::Unwritten | Standing::Written(_) => Ok(Applied::OnRestart),
+            Standing::Unfinished(table) => self.apply(&table).await,
+        }
     }
 }
 
