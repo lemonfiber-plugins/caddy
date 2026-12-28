@@ -322,8 +322,12 @@ fn a_route_answered_on_a_port_is_a_plain_http_server_of_its_own_forwarding_every
         config
             .pointer("/apps/http/servers")
             .and_then(serde_json::Value::as_object)
-            .map(serde_json::Map::len),
-        Some(2)
+            .map(|servers| servers.keys().cloned().collect::<Vec<_>>()),
+        Some(vec![
+            "lemonfiber".to_owned(),
+            "lemonfiber-lan-5055".to_owned(),
+            "lemonfiber-metrics".to_owned(),
+        ])
     );
 }
 
