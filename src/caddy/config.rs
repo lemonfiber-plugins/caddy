@@ -131,8 +131,35 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
     );
     Ok(json!({
         "admin": { "disabled": true },
+        "logging": logging(),
         "apps": apps,
     }))
+}
+
+/// Each place a line of Caddy's log holds an address somebody asked for: the one asked for, the
+/// page that led there, and the one a redirect leads to, as Caddy answered it and as the service
+/// behind it did.
+const ADDRESSES: [&str; 4] = [
+    "request>uri",
+    "request>headers>Referer",
+    "resp_headers>Location",
+    "headers>Location",
+];
+
+/// What Caddy writes in its log: everything it writes by itself, without [`ADDRESSES`]. An
+/// address can hold a secret, and Caddy writes the whole request where the service behind a route
+/// does not answer.
+#[must_use]
+pub fn logging() -> Value {
+    let fields: serde_json::Map<String, Value> = ADDRESSES
+        .iter()
+        .map(|field| ((*field).to_owned(), json!({ "filter": "delete" })))
+        .collect();
+    json!({ "logs": { "default": { "encoder": {
+        "format": "filter",
+        "wrap": { "format": "json" },
+        "fields": fields,
+    } } } })
 }
 
 /// One route of the table, as a route of the server.

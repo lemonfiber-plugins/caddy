@@ -57,6 +57,29 @@ const INJECTIONS: [&str; 16] = [
     "a\u{0}b",
 ];
 
+/// An address can hold a secret, so no line of Caddy's log names one, whichever way the
+/// certificates come.
+#[test]
+fn no_address_asked_for_is_written_in_the_log() {
+    for tls in [Tls::Automatic, files("home.crt", "home.key")] {
+        let config = rendered(&table(tls)).unwrap_or_default();
+
+        assert_eq!(
+            config.pointer("/logging/logs/default/encoder"),
+            Some(&json!({
+                "format": "filter",
+                "wrap": { "format": "json" },
+                "fields": {
+                    "request>uri": { "filter": "delete" },
+                    "request>headers>Referer": { "filter": "delete" },
+                    "resp_headers>Location": { "filter": "delete" },
+                    "headers>Location": { "filter": "delete" },
+                },
+            }))
+        );
+    }
+}
+
 #[test]
 fn every_route_is_matched_on_its_name_and_handed_to_its_service_with_admin_off() {
     let config = rendered(&table(Tls::Automatic));
