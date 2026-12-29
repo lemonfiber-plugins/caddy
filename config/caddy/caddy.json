@@ -19,6 +19,9 @@
             },
             "resp_headers>Location": {
               "filter": "delete"
+            },
+            "headers>Location": {
+              "filter": "delete"
             }
           }
         }

@@ -137,11 +137,13 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
 }
 
 /// Each place a line of Caddy's log holds an address somebody asked for: the one asked for, the
-/// page that led there, and the one a redirect answers with.
-const ADDRESSES: [&str; 3] = [
+/// page that led there, and the one a redirect leads to, as Caddy answered it and as the service
+/// behind it did.
+const ADDRESSES: [&str; 4] = [
     "request>uri",
     "request>headers>Referer",
     "resp_headers>Location",
+    "headers>Location",
 ];
 
 /// What Caddy writes in its log: everything it writes by itself, without [`ADDRESSES`]. An

@@ -15,10 +15,11 @@ trap 'docker rm -f caddy-check seerr >/dev/null 2>&1; docker network rm "$networ
 docker network create "$network" >/dev/null
 
 service() {
+  local program="$1"
   docker rm -f seerr >/dev/null 2>&1 || true
-  [ -n "$1" ] || return 0
+  [[ -n "$program" ]] || return 0
   docker run -d --name seerr --network "$network" docker.io/library/python:3.13-alpine \
-    python3 -u -c "$1" >/dev/null
+    python3 -u -c "$program" >/dev/null
   for _ in $(seq 1 30); do
     docker exec seerr python3 -c 'import socket; socket.create_connection(("127.0.0.1", 5055), 1)' 2>/dev/null && return 0
     sleep 1
@@ -51,7 +52,7 @@ asked() {
   for more in "" "?key=$secret"; do
     status="$(curl -sk -m 20 -o /dev/null -w '%{http_code}' -e "$at" \
       --resolve "$name:18443:127.0.0.1" "$at$more")"
-    [ "$status" = "$expected" ] || { echo "::error::$secret answered $status, not $expected"; exit 1; }
+    [[ "$status" = "$expected" ]] || { echo "::error::$secret answered $status, not $expected"; exit 1; }
   done
   curl -sk -m 20 -o /dev/null -d "secret=$secret" --resolve "$name:18443:127.0.0.1" "$at"
   curl -s -m 20 -o /dev/null -H "Host: $name" "http://127.0.0.1:18080/page/$secret"
@@ -63,7 +64,7 @@ asked() {
 }
 
 for log in plain everything; do
-  if [ "$log" = plain ]; then
+  if [[ "$log" = plain ]]; then
     cp config/caddy/caddy.json "$work/caddy.json"
   else
     jq '.logging.logs.default.level = "DEBUG" | .apps.http.servers[].logs = {}' \
@@ -77,7 +78,7 @@ for log in plain everything; do
     -v "$work/caddy.json:/etc/caddy/caddy.json:ro" --entrypoint caddy "$image" \
     run --config /etc/caddy/caddy.json >/dev/null
   for _ in $(seq 1 30); do
-    [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' -H "Host: $name" http://127.0.0.1:18080/)" = 308 ] && break
+    [[ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' -H "Host: $name" http://127.0.0.1:18080/)" = 308 ]] && break
     sleep 1
   done
   asked "gone-$log-4f9a1c" 502
@@ -86,6 +87,6 @@ for log in plain everything; do
   service "$hangs_up"
   asked "hung-up-$log-4f9a1c" 502
   lines="$(docker logs caddy-check 2>&1 | grep -c '"status":502' || true)"
-  [ "$lines" -ge 6 ] || { echo "::error::Caddy logged $lines failures, so this proves nothing"; exit 1; }
+  [[ "$lines" -ge 6 ]] || { echo "::error::Caddy logged $lines failures, so this proves nothing"; exit 1; }
   echo "$log: no address in $(docker logs caddy-check 2>&1 | wc -l) lines, $lines of them failures"
 done

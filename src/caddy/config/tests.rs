@@ -73,6 +73,7 @@ fn no_address_asked_for_is_written_in_the_log() {
                     "request>uri": { "filter": "delete" },
                     "request>headers>Referer": { "filter": "delete" },
                     "resp_headers>Location": { "filter": "delete" },
+                    "headers>Location": { "filter": "delete" },
                 },
             }))
         );
