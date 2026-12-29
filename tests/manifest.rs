@@ -74,7 +74,7 @@ fn caddy_reads_its_configuration_and_writes_none_of_it() {
 }
 
 #[test]
-fn caddys_admin_api_is_off_in_every_configuration_it_can_start_from() {
+fn caddys_admin_api_is_off_and_its_log_names_no_address_in_every_configuration_it_can_start_from() {
     let starting: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -93,6 +93,10 @@ fn caddys_admin_api_is_off_in_every_configuration_it_can_start_from() {
         assert_eq!(
             configuration.get("admin"),
             Some(&serde_json::json!({ "disabled": true }))
+        );
+        assert_eq!(
+            configuration.get("logging"),
+            Some(&caddy_adapter::caddy::config::logging())
         );
     }
 }
