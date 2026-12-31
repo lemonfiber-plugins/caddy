@@ -15,6 +15,9 @@ pub const ADDRESS: &str = "/caddy";
 /// Where Caddy answers plain HTTP, by its service id and the port it listens on.
 pub const SERVING: &str = "http://caddy:8080";
 
+/// Where Caddy answers the table it runs, by its service id and the port it does so on.
+pub const STATING: &str = "http://caddy:9181";
+
 /// The upstream this adapter fronts, as its project names itself.
 pub const UPSTREAM: &str = "Caddy";
 

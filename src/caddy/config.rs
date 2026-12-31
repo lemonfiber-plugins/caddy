@@ -16,6 +16,8 @@ use std::net::Ipv4Addr;
 use lemonfiber_ports::service::{Route, Routing, Tls};
 use serde_json::{json, Value};
 
+use super::stating;
+
 /// Where Caddy's configuration directory is mounted inside its own container.
 pub const CADDY_CONFIGURATION: &str = "/etc/caddy";
 
@@ -71,8 +73,8 @@ pub enum Refused {
     Unhosted(String),
     /// A port that no service answers on.
     Unported(u16),
-    /// A port two routes answer on by no name, or one Caddy answers names or its metrics
-    /// on, which one of them would take from the other.
+    /// A port two routes answer on by no name, or one Caddy answers names, its metrics
+    /// or its table on, which one of them would take from the other.
     Shared(u16),
 }
 
@@ -197,7 +199,9 @@ fn lan_servers(table: &Routing) -> Result<serde_json::Map<String, Value>, Refuse
             return Err(Refused::Unported(port));
         }
         let name = format!("{LAN_SERVER}{port}");
-        if [HTTP_PORT, HTTPS_PORT, METRICS_PORT].contains(&port) || servers.contains_key(&name) {
+        if [HTTP_PORT, HTTPS_PORT, METRICS_PORT, stating::PORT].contains(&port)
+            || servers.contains_key(&name)
+        {
             return Err(Refused::Shared(port));
         }
         servers.insert(

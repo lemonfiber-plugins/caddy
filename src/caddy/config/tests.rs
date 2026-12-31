@@ -372,7 +372,13 @@ fn a_table_answering_no_route_on_a_port_has_the_one_server_beside_the_metrics() 
 
 #[test]
 fn a_port_two_routes_or_caddy_itself_answer_on_is_refused() {
-    for (first, second) in [(5055, 5055), (5055, 8080), (5055, 8443), (5055, 9180)] {
+    for (first, second) in [
+        (5055, 5055),
+        (5055, 8080),
+        (5055, 8443),
+        (5055, 9180),
+        (5055, 9181),
+    ] {
         let routing = Routing {
             tls: Tls::Automatic,
             routes: vec![

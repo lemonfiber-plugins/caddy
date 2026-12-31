@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use caddy_adapter::caddy::stating::Token;
 use caddy_adapter::caddy::{Caddy, SERVICE};
 use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::settings::{asked, Asked, Settings};
@@ -32,9 +33,11 @@ async fn serve(settings: &Settings) -> Result<(), String> {
         return Err("the plugin's key is empty".to_owned());
     }
     let web = Web::new().map_err(|why| format!("no client could be built: {why}"))?;
+    let web = Arc::new(web);
     let caddy = Caddy::at(
         std::path::Path::new(&settings.upstream),
-        Endpoint::new(Arc::new(web), caddy_adapter::adapter::SERVING, SERVICE),
+        Endpoint::new(web.clone(), caddy_adapter::adapter::SERVING, SERVICE),
+        (web, Token::of(&key)),
     );
     let listener = tokio::net::TcpListener::bind(&settings.listen)
         .await

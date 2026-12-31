@@ -8,7 +8,7 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::{about, kit, DIGEST, RELEASE, UPSTREAM};
-use crate::caddy::tests::serving;
+use crate::caddy::tests::restarted;
 use crate::caddy::Caddy;
 
 fn a_key() -> String {
@@ -58,7 +58,7 @@ fn it_says_it_speaks_proxy_front_for_the_caddy_its_recordings_were_taken_from() 
 #[tokio::test]
 async fn it_names_itself_under_the_key_and_to_nobody_else() {
     let directory = Directory::new("about");
-    let caddy = Arc::new(Caddy::at(&directory.0, serving(true)));
+    let caddy = Arc::new(restarted(&directory.0, true));
 
     let (status, body) =
         answered(Arc::clone(&caddy), "GET", &about_path(), Some(&a_key()), "").await;
@@ -90,7 +90,7 @@ impl Drop for Directory {
 #[tokio::test]
 async fn it_is_ready_while_caddys_configuration_directory_is_there_and_caddy_answers() {
     let directory = Directory::new("ready");
-    let caddy = Arc::new(Caddy::at(&directory.0, serving(true)));
+    let caddy = Arc::new(restarted(&directory.0, true));
     let (_, before) = answered(Arc::clone(&caddy), "GET", &ready_path(), Some(&a_key()), "").await;
 
     assert!(std::fs::create_dir_all(&directory.0).is_ok());
@@ -104,7 +104,7 @@ async fn it_is_ready_while_caddys_configuration_directory_is_there_and_caddy_ans
 async fn it_is_not_ready_while_caddy_does_not_answer() {
     let directory = Directory::new("unanswered");
     assert!(std::fs::create_dir_all(&directory.0).is_ok());
-    let caddy = Arc::new(Caddy::at(&directory.0, serving(false)));
+    let caddy = Arc::new(restarted(&directory.0, false));
 
     let (_, said) = answered(caddy, "GET", &ready_path(), Some(&a_key()), "").await;
 
@@ -115,7 +115,7 @@ async fn it_is_not_ready_while_caddy_does_not_answer() {
 async fn a_table_applied_over_the_contract_is_written_as_caddys_configuration() {
     let directory = Directory::new("apply");
     assert!(std::fs::create_dir_all(&directory.0).is_ok());
-    let caddy = Arc::new(Caddy::at(&directory.0, serving(true)));
+    let caddy = Arc::new(restarted(&directory.0, true));
     let table = json!({"table": {"tls": "automatic", "routes": [
         {"name": "watch.home.example", "host": "door", "port": 8096}
     ]}});
