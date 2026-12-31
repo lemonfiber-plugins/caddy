@@ -26,7 +26,7 @@ impl<F: Fn() -> String + Send + Sync> Http for Plain<F> {
             body: body.to_owned(),
         };
         if request.url == format!("{SERVING}/") {
-            return Ok(answer(308, ""));
+            return Ok(answer(307, ""));
         }
         assert_eq!(request.url, format!("{STATING}{}", stating::PATH));
         let runs: serde_json::Value = serde_json::from_str(&runs).unwrap_or_default();

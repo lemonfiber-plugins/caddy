@@ -38,6 +38,9 @@
           "listen": [
             ":8443"
           ],
+          "automatic_https": {
+            "disable_redirects": true
+          },
           "routes": [
             {
               "match": [
@@ -180,6 +183,33 @@
                       ]
                     }
                   ]
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        },
+        "lemonfiber-http": {
+          "listen": [
+            ":8080"
+          ],
+          "automatic_https": {
+            "disable": true
+          },
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "status_code": "307",
+                  "headers": {
+                    "Cache-Control": [
+                      "no-store"
+                    ],
+                    "Location": [
+                      "https://{http.request.host}{http.request.uri}"
+                    ]
+                  }
                 }
               ],
               "terminal": true

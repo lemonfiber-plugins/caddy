@@ -40,6 +40,9 @@ pub const OWN: [&str; 2] = ["caddy.json", "routing.json"];
 /// The one server every route is a route of.
 const SERVER: &str = "lemonfiber";
 
+/// The server sending everybody who asks over plain HTTP on to HTTPS.
+const HTTP_SERVER: &str = "lemonfiber-http";
+
 /// The server answering Caddy's metrics alone.
 const METRICS_SERVER: &str = "lemonfiber-metrics";
 
@@ -99,6 +102,7 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
     let lan = lan_servers(table)?;
     let mut server = json!({
         "listen": [format!(":{HTTPS_PORT}")],
+        "automatic_https": { "disable_redirects": true },
         "routes": routes,
     });
     let mut apps = serde_json::Map::new();
@@ -111,15 +115,16 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
             "tls".to_owned(),
             json!({ "certificates": { "load_files": files } }),
         );
-        if let Some(fields) = server.as_object_mut() {
-            fields.insert(
-                "automatic_https".to_owned(),
-                json!({ "disable_certificates": true }),
-            );
+        if let Some(fields) = server
+            .pointer_mut("/automatic_https")
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("disable_certificates".to_owned(), json!(true));
         }
     }
     let mut servers = serde_json::Map::new();
     servers.insert(SERVER.to_owned(), server);
+    servers.insert(HTTP_SERVER.to_owned(), http_server());
     servers.insert(METRICS_SERVER.to_owned(), metrics_server());
     servers.extend(lan);
     apps.insert(
@@ -172,6 +177,27 @@ fn route(route: &Route) -> Result<Value, Refused> {
         "handle": [forwarded(route)?],
         "terminal": true,
     }))
+}
+
+/// The server answering every request over plain HTTP by sending it on to HTTPS at the same
+/// address, for this once: a browser keeps neither the answer nor the address in it.
+#[must_use]
+pub fn http_server() -> Value {
+    json!({
+        "listen": [format!(":{HTTP_PORT}")],
+        "automatic_https": { "disable": true },
+        "routes": [{
+            "handle": [{
+                "handler": "static_response",
+                "status_code": "307",
+                "headers": {
+                    "Cache-Control": ["no-store"],
+                    "Location": ["https://{http.request.host}{http.request.uri}"],
+                },
+            }],
+            "terminal": true,
+        }],
+    })
 }
 
 /// The server answering how much Caddy serves, over plain HTTP at one path alone.

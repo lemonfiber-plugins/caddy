@@ -78,7 +78,7 @@ for log in plain everything; do
     -v "$work/caddy.json:/etc/caddy/caddy.json:ro" --entrypoint caddy "$image" \
     run --config /etc/caddy/caddy.json >/dev/null
   for _ in $(seq 1 30); do
-    [[ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' -H "Host: $name" http://127.0.0.1:18080/)" = 308 ]] && break
+    [[ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' -H "Host: $name" http://127.0.0.1:18080/)" = 307 ]] && break
     sleep 1
   done
   asked "gone-$log-4f9a1c" 502

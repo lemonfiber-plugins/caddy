@@ -165,6 +165,27 @@ fn caddys_metrics_are_answered_on_the_declared_port_and_path_alone_in_every_conf
 }
 
 #[test]
+fn plain_http_is_sent_to_https_for_this_once_in_the_configuration_caddy_starts_from() {
+    let starting: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/config/caddy/caddy.json"
+        ))
+        .unwrap_or_default(),
+    )
+    .unwrap_or_default();
+
+    assert_eq!(
+        starting.pointer("/apps/http/servers/lemonfiber-http"),
+        Some(&caddy_adapter::caddy::config::http_server())
+    );
+    assert_eq!(
+        starting.pointer("/apps/http/servers/srv0/automatic_https"),
+        Some(&serde_json::json!({ "disable_redirects": true }))
+    );
+}
+
+#[test]
 fn caddy_starts_from_no_caddyfile() {
     assert!(!std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

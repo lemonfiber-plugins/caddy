@@ -1,7 +1,7 @@
 use lemonfiber_ports::service::{Route, Routing, Tls};
 use serde_json::json;
 
-use super::{rendered, Refused};
+use super::{http_server, rendered, Refused};
 
 fn route(name: &str, host: &str, port: u16) -> Route {
     Route {
@@ -120,8 +120,34 @@ fn certificates_load_from_files_beneath_the_configuration_with_issuing_off() {
     );
     assert_eq!(
         config.pointer("/apps/http/servers/lemonfiber/automatic_https"),
-        Some(&json!({ "disable_certificates": true }))
+        Some(&json!({ "disable_redirects": true, "disable_certificates": true }))
     );
+}
+
+/// Caddy's own redirect is permanent, which a browser keeps with the address in it.
+#[test]
+fn plain_http_is_sent_to_https_for_this_once_and_by_nothing_of_caddys_own() {
+    for tls in [Tls::Automatic, files("home.crt", "home.key")] {
+        let config = rendered(&table(tls)).unwrap_or_default();
+
+        assert_eq!(
+            config.pointer("/apps/http/servers/lemonfiber/automatic_https/disable_redirects"),
+            Some(&json!(true))
+        );
+        let http = config.pointer("/apps/http/servers/lemonfiber-http");
+        assert_eq!(http, Some(&http_server()));
+        assert_eq!(
+            http.and_then(|http| http.pointer("/routes/0/handle/0")),
+            Some(&json!({
+                "handler": "static_response",
+                "status_code": "307",
+                "headers": {
+                    "Cache-Control": ["no-store"],
+                    "Location": ["https://{http.request.host}{http.request.uri}"],
+                },
+            }))
+        );
+    }
 }
 
 #[test]
