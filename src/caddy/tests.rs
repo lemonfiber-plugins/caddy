@@ -308,9 +308,12 @@ async fn a_configuration_changed_by_hand_is_refused_rather_than_read() {
 
     assert!(matches!(
         caddy.routing().await,
-        Err(Failure::Refused { .. })
+        Err(Failure::Disallowed { .. })
     ));
-    assert!(matches!(caddy.reload().await, Err(Failure::Refused { .. })));
+    assert!(matches!(
+        caddy.reload().await,
+        Err(Failure::Disallowed { .. })
+    ));
 }
 
 #[tokio::test]
@@ -363,7 +366,7 @@ async fn a_table_that_cannot_be_read_is_refused() {
 
     assert!(matches!(
         caddy(&directory.0).routing().await,
-        Err(Failure::Refused { .. })
+        Err(Failure::Disallowed { .. })
     ));
 }
 
@@ -508,7 +511,7 @@ async fn own_states(directory: &Directory) -> Vec<(Files, Routing)> {
 }
 
 fn refused_as<T>(answered: &Result<T, Failure>, said: &str) -> bool {
-    matches!(answered, Err(Failure::Refused { detail, .. }) if detail == said)
+    matches!(answered, Err(Failure::Disallowed { detail, .. }) if detail == said)
 }
 
 #[tokio::test]
@@ -615,4 +618,52 @@ async fn what_an_adapter_rendering_it_otherwise_wrote_is_written_again() {
     assert_eq!(caddy.routing().await.ok(), Some(unrouted(grown().tls)));
     assert!(caddy.apply(&grown()).await.is_ok());
     assert_eq!(caddy.routing().await.ok(), Some(grown()));
+}
+
+/// Each command `said` names but the seed, which is what comes after them.
+fn commands(said: &str) -> Vec<&str> {
+    let quoted = said.split('`').skip(1).step_by(2);
+    quoted.filter(|one| *one != "lemonfiber seed").collect()
+}
+
+/// The way on, taken as it is said, in a stack directory where either file was changed: the
+/// routes are written again, and what somebody wrote is kept beside them, a second time too.
+#[tokio::test]
+async fn the_way_on_writes_the_routes_again_and_keeps_what_somebody_wrote() {
+    let theirs = "{\"apps\": {\"theirs\": {}}}";
+    for (name, changed, said) in [
+        ("aside-configuration", CONFIGURATION, CHANGED),
+        ("aside-record", TABLE, UNREAD),
+    ] {
+        let stack = Directory::new(name);
+        let directory = stack.0.join("config").join("caddy");
+        assert!(std::fs::create_dir_all(&directory).is_ok());
+        let caddy = caddy(&directory);
+        assert!(caddy.apply(&table()).await.is_ok());
+        assert!(std::fs::write(directory.join(changed), theirs).is_ok());
+
+        let refused = caddy.routing().await;
+        assert!(refused_as(&refused, said), "{refused:?}");
+        let commands = commands(said);
+        assert_eq!(commands.len(), 2, "{said}");
+        let run = || {
+            commands.iter().all(|command| {
+                std::process::Command::new("sh")
+                    .args(["-c", command])
+                    .current_dir(&stack.0)
+                    .status()
+                    .is_ok()
+            })
+        };
+        assert!(run());
+
+        assert!(caddy.apply(&grown()).await.is_ok());
+        assert_eq!(caddy.routing().await.ok(), Some(grown()));
+        let kept = directory.join(format!("{changed}.mine"));
+        assert_eq!(std::fs::read_to_string(&kept).ok().as_deref(), Some(theirs));
+
+        assert!(std::fs::write(directory.join(changed), "{}").is_ok());
+        assert!(run());
+        assert_eq!(std::fs::read_to_string(&kept).ok().as_deref(), Some(theirs));
+    }
 }

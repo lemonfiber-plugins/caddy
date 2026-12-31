@@ -10,7 +10,8 @@
 //! Caddy that does not answer is unavailable. It answers no route where none was written,
 //! where Caddy started with a configuration that states no table, and where it runs the
 //! table last written by a configuration other than the one there now, so the core applies
-//! the table again. A configuration changed by hand is refused and never written over.
+//! the table again. A configuration changed by hand is answered `disallowed` and never
+//! written over.
 
 pub mod config;
 pub mod stating;
@@ -45,16 +46,31 @@ pub const TABLE: &str = "routing.json";
 /// The configuration the plugin ships, which Caddy starts from once it is installed.
 pub const SHIPPED: &[u8] = include_bytes!("../config/caddy/caddy.json");
 
-/// What a refusal of a file changed by hand says: which file, and how to go on. The names are
-/// those the operator sees, beneath lemonfiber's stack directory.
-pub const CHANGED: &str = "config/caddy/caddy.json was changed by something other than \
-    lemonfiber. To keep your change, leave it; lemonfiber then changes no routes. To let \
-    lemonfiber write it again, delete routing.json beside it and run `lemonfiber seed`.";
+/// How the operator has lemonfiber write the routes again and keeps what they wrote, in
+/// lemonfiber's stack directory: a file kept before is never written over.
+macro_rules! anew {
+    () => {
+        "To keep your change, leave it. To have lemonfiber write the routes again, move both \
+         files aside in lemonfiber's stack directory with \
+         `mv -n config/caddy/caddy.json config/caddy/caddy.json.mine` and \
+         `mv -n config/caddy/routing.json config/caddy/routing.json.mine`, with another name \
+         where one of those is taken, and then run `lemonfiber seed`."
+    };
+}
 
-/// What a refusal of a record that was changed, or that this adapter did not write, says.
-pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes it, so \
-    lemonfiber changes no routes. To go on, delete it and run `lemonfiber seed`: lemonfiber \
-    then writes it and caddy.json again.";
+/// What is said of a configuration changed by hand: which file, and how to go on. The names
+/// are those the operator sees, beneath lemonfiber's stack directory.
+pub const CHANGED: &str = concat!(
+    "config/caddy/caddy.json was changed by something other than lemonfiber, so lemonfiber \
+     changes no routes. ",
+    anew!()
+);
+
+/// What is said of a record that was changed, or that this adapter did not write.
+pub const UNREAD: &str = concat!(
+    "config/caddy/routing.json is not as lemonfiber writes it, so lemonfiber changes no routes. ",
+    anew!()
+);
 
 /// One Caddy, told what to serve through its configuration directory.
 pub struct Caddy {
@@ -140,13 +156,13 @@ impl Caddy {
         let Some(bytes) = self.read(TABLE).await? else {
             return Ok(Standing::Unwritten);
         };
-        let record = Record::read(&bytes).ok_or_else(|| refused(UNREAD))?;
+        let record = Record::read(&bytes).ok_or_else(|| theirs(UNREAD))?;
         let Some(held) = self.read(CONFIGURATION).await? else {
             return Ok(Standing::Unfinished(record.table()));
         };
         let wrote = record.wrote(&held);
         if !(wrote || record.replaces(&held) || held == SHIPPED) {
-            return Err(refused(CHANGED));
+            return Err(theirs(CHANGED));
         }
         let table = record.table();
         Ok(
@@ -268,6 +284,15 @@ fn said(why: &Refused) -> String {
 fn unavailable() -> Failure {
     Failure::Unavailable {
         service: SERVICE.to_owned(),
+    }
+}
+
+/// A file somebody changed, which the adapter never reads as its own or writes over, said as
+/// `detail`.
+fn theirs(detail: &str) -> Failure {
+    Failure::Disallowed {
+        service: SERVICE.to_owned(),
+        detail: detail.to_owned(),
     }
 }
 
