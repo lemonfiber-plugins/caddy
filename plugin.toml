@@ -60,6 +60,13 @@ provides      = ["proxy.front"]
 shares_config = "/caddy"
 posture       = "confined"
 
+[service.offers."proxy.front@1"]
+operations = [
+  "apply",
+  "reload",
+  "routing",
+]
+
 [[proof]]
 id      = "caddy.redirects-plain-http"
 service = "caddy"
