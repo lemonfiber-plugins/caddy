@@ -291,9 +291,9 @@ impl Proxying for Caddy {
 /// What a refusal of the table says.
 fn said(why: &Refused) -> String {
     match why {
-        Refused::Outside(file) => {
-            format!("{file:?} is not a plain file beneath the proxy's configuration directory")
-        }
+        Refused::Outside => "its certificate or key is named as no plain file beneath the \
+                             proxy's configuration directory"
+            .to_owned(),
         Refused::Unnamed(name) => format!("{name:?} is not a plain DNS name"),
         Refused::Twice(name) => format!("{name:?} is the name of two routes"),
         Refused::Unhosted(host) => format!("{host:?} is not a DNS name or an IPv4 address"),

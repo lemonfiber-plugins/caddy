@@ -440,11 +440,12 @@ async fn every_refusal_of_a_table_says_what_it_refused() {
             shared,
             "a port two routes, or a route and Caddy itself, answer on",
         ),
-        (outside, "not a plain file beneath"),
+        (outside, "no plain file beneath"),
     ] {
         let refused = caddy.apply(&asked).await;
         assert!(
-            matches!(&refused, Err(Failure::Refused { detail, .. }) if detail.contains(said)),
+            matches!(&refused, Err(Failure::Refused { detail, .. })
+                if detail.contains(said) && !detail.contains("shadow")),
             "{refused:?}"
         );
     }

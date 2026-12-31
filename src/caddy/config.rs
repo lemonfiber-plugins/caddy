@@ -65,7 +65,7 @@ const LONGEST_SEGMENT: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     /// A certificate or key that is not a plain file beneath the configuration directory.
-    Outside(String),
+    Outside,
     /// A name that is not a DNS name of letters, digits and hyphens. A wildcard is one
     /// too, since it would answer for names the table gives other routes.
     Unnamed(String),
@@ -304,7 +304,7 @@ fn beneath(file: &str) -> Result<String, Refused> {
     if plain {
         Ok(format!("{CADDY_CONFIGURATION}/{file}"))
     } else {
-        Err(Refused::Outside(file.to_owned()))
+        Err(Refused::Outside)
     }
 }
 
