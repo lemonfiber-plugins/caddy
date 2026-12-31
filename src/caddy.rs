@@ -10,7 +10,8 @@
 //! Caddy that does not answer is unavailable. It answers no route where none was written,
 //! where Caddy started with a configuration that states no table, and where it runs the
 //! table last written by a configuration other than the one there now, so the core applies
-//! the table again. A configuration changed by hand is refused and never written over.
+//! the table again. A configuration changed by hand is answered `disallowed` and never
+//! written over.
 
 pub mod config;
 pub mod stating;
@@ -45,16 +46,18 @@ pub const TABLE: &str = "routing.json";
 /// The configuration the plugin ships, which Caddy starts from once it is installed.
 pub const SHIPPED: &[u8] = include_bytes!("../config/caddy/caddy.json");
 
-/// What a refusal of a file changed by hand says: which file, and how to go on. The names are
-/// those the operator sees, beneath lemonfiber's stack directory.
+/// What is said of a configuration changed by hand. The names are those the operator sees,
+/// beneath lemonfiber's stack directory.
 pub const CHANGED: &str = "config/caddy/caddy.json was changed by something other than \
-    lemonfiber. To keep your change, leave it; lemonfiber then changes no routes. To let \
-    lemonfiber write it again, delete routing.json beside it and run `lemonfiber seed`.";
+    lemonfiber, so lemonfiber changes no routes.";
 
-/// What a refusal of a record that was changed, or that this adapter did not write, says.
+/// What is said of a record that was changed, or that this adapter did not write.
 pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes it, so \
-    lemonfiber changes no routes. To go on, delete it and run `lemonfiber seed`: lemonfiber \
-    then writes it and caddy.json again.";
+    lemonfiber changes no routes.";
+
+/// The directory beside the configuration that somebody's files are kept in, numbered where
+/// one of that name is there.
+const KEPT: &str = "mine";
 
 /// One Caddy, told what to serve through its configuration directory.
 pub struct Caddy {
@@ -140,13 +143,15 @@ impl Caddy {
         let Some(bytes) = self.read(TABLE).await? else {
             return Ok(Standing::Unwritten);
         };
-        let record = Record::read(&bytes).ok_or_else(|| refused(UNREAD))?;
+        let Some(record) = Record::read(&bytes) else {
+            return Err(self.theirs(UNREAD).await);
+        };
         let Some(held) = self.read(CONFIGURATION).await? else {
             return Ok(Standing::Unfinished(record.table()));
         };
         let wrote = record.wrote(&held);
         if !(wrote || record.replaces(&held) || held == SHIPPED) {
-            return Err(refused(CHANGED));
+            return Err(self.theirs(CHANGED).await);
         }
         let table = record.table();
         Ok(
@@ -156,6 +161,41 @@ impl Caddy {
                 Standing::Unfinished(table)
             },
         )
+    }
+
+    /// A file somebody changed, which the adapter never reads as its own or writes over: `what`
+    /// is said of it, and the command that has lemonfiber write the routes again and keeps
+    /// what somebody wrote. Caddy's configuration is copied and not moved, so a Caddy that
+    /// starts before the routes are written still has one.
+    async fn theirs(&self, what: &str) -> Failure {
+        let mut kept = KEPT.to_owned();
+        for next in 2_u32.. {
+            if !self.holds(&kept).await {
+                break;
+            }
+            kept = format!("{KEPT}-{next}");
+        }
+        let copying = if self.holds(CONFIGURATION).await {
+            format!(" && cp config/caddy/{CONFIGURATION} config/caddy/{kept}/")
+        } else {
+            String::new()
+        };
+        Failure::Disallowed {
+            service: SERVICE.to_owned(),
+            detail: format!(
+                "{what} To keep your change, leave it. To have lemonfiber write the routes \
+                 again and keep your files in config/caddy/{kept}, run this in lemonfiber's \
+                 stack directory, and then `lemonfiber seed`: `mkdir config/caddy/{kept}\
+                 {copying} && mv config/caddy/{TABLE} config/caddy/{kept}/`."
+            ),
+        }
+    }
+
+    /// Whether anything is there under `name` in Caddy's configuration directory.
+    async fn holds(&self, name: &str) -> bool {
+        tokio::fs::symlink_metadata(self.directory.join(name))
+            .await
+            .is_ok()
     }
 
     /// The configuration a write replaces, or none where there is no plain file there.

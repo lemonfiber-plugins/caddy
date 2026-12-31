@@ -308,9 +308,12 @@ async fn a_configuration_changed_by_hand_is_refused_rather_than_read() {
 
     assert!(matches!(
         caddy.routing().await,
-        Err(Failure::Refused { .. })
+        Err(Failure::Disallowed { .. })
     ));
-    assert!(matches!(caddy.reload().await, Err(Failure::Refused { .. })));
+    assert!(matches!(
+        caddy.reload().await,
+        Err(Failure::Disallowed { .. })
+    ));
 }
 
 #[tokio::test]
@@ -363,7 +366,7 @@ async fn a_table_that_cannot_be_read_is_refused() {
 
     assert!(matches!(
         caddy(&directory.0).routing().await,
-        Err(Failure::Refused { .. })
+        Err(Failure::Disallowed { .. })
     ));
 }
 
@@ -508,7 +511,7 @@ async fn own_states(directory: &Directory) -> Vec<(Files, Routing)> {
 }
 
 fn refused_as<T>(answered: &Result<T, Failure>, said: &str) -> bool {
-    matches!(answered, Err(Failure::Refused { detail, .. }) if detail == said)
+    matches!(answered, Err(Failure::Disallowed { detail, .. }) if detail.starts_with(said))
 }
 
 #[tokio::test]
@@ -615,4 +618,74 @@ async fn what_an_adapter_rendering_it_otherwise_wrote_is_written_again() {
     assert_eq!(caddy.routing().await.ok(), Some(unrouted(grown().tls)));
     assert!(caddy.apply(&grown()).await.is_ok());
     assert_eq!(caddy.routing().await.ok(), Some(grown()));
+}
+
+/// What the adapter at `directory` says of the changed file, where it says so.
+async fn told(caddy: &Caddy) -> String {
+    match caddy.routing().await {
+        Err(Failure::Disallowed { detail, .. }) => detail,
+        _ => String::new(),
+    }
+}
+
+/// Whether the command `said` ends in, run in the stack directory `stack`, went through.
+fn ran(stack: &Directory, said: &str) -> bool {
+    let command = said.rsplit('`').nth(1).unwrap_or_default();
+    assert!(command.starts_with("mkdir "), "{said}");
+    std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(&stack.0)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|ended| ended.success())
+}
+
+/// The way on, taken as it is said, in a stack directory where either file was changed: the
+/// routes are written again, what somebody wrote is kept, and Caddy has a configuration all
+/// the while. The same command again moves nothing, and the next change is told another place.
+#[tokio::test]
+async fn the_way_on_writes_the_routes_again_and_keeps_what_somebody_wrote() {
+    let theirs = "{\"apps\": {\"theirs\": {}}}";
+    for (name, changed, said) in [
+        ("aside-configuration", CONFIGURATION, CHANGED),
+        ("aside-record", TABLE, UNREAD),
+    ] {
+        let stack = Directory::new(name);
+        let directory = stack.0.join("config").join("caddy");
+        assert!(std::fs::create_dir_all(&directory).is_ok());
+        let caddy = caddy(&directory);
+        for kept in ["mine", "mine-2"] {
+            assert!(caddy.apply(&table()).await.is_ok());
+            assert!(std::fs::write(directory.join(changed), format!("{theirs}{kept}")).is_ok());
+            let told = told(&caddy).await;
+            assert!(told.starts_with(said), "{told}");
+
+            assert!(ran(&stack, &told), "{told}");
+            assert!(directory.join(CONFIGURATION).is_file());
+            assert!(!ran(&stack, &told), "a second time moves nothing: {told}");
+
+            assert!(caddy.apply(&grown()).await.is_ok());
+            assert_eq!(caddy.routing().await.ok(), Some(grown()));
+            let held = std::fs::read_to_string(directory.join(kept).join(changed));
+            assert_eq!(held.ok(), Some(format!("{theirs}{kept}")));
+        }
+    }
+}
+
+/// Where only the record is there, the way on names it alone and goes through.
+#[tokio::test]
+async fn the_way_on_names_only_the_files_that_are_there() {
+    let stack = Directory::new("aside-alone");
+    let directory = stack.0.join("config").join("caddy");
+    assert!(std::fs::create_dir_all(&directory).is_ok());
+    assert!(std::fs::write(directory.join(TABLE), "theirs").is_ok());
+    let caddy = caddy(&directory);
+
+    let told = told(&caddy).await;
+    assert!(!told.contains(CONFIGURATION), "{told}");
+    assert!(ran(&stack, &told), "{told}");
+
+    assert!(caddy.apply(&table()).await.is_ok());
+    let held = std::fs::read_to_string(directory.join("mine").join(TABLE));
+    assert_eq!(held.ok().as_deref(), Some("theirs"));
 }
