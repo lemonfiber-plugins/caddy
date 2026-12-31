@@ -374,6 +374,7 @@ fn a_route_answered_on_a_port_is_a_plain_http_server_of_its_own_forwarding_every
             .map(|servers| servers.keys().cloned().collect::<Vec<_>>()),
         Some(vec![
             "lemonfiber".to_owned(),
+            "lemonfiber-http".to_owned(),
             "lemonfiber-lan-5055".to_owned(),
             "lemonfiber-metrics".to_owned(),
         ])
@@ -381,7 +382,7 @@ fn a_route_answered_on_a_port_is_a_plain_http_server_of_its_own_forwarding_every
 }
 
 #[test]
-fn a_table_answering_no_route_on_a_port_has_the_one_server_beside_the_metrics() {
+fn a_table_answering_no_route_on_a_port_has_no_server_for_one() {
     let config = rendered(&table(Tls::Automatic)).unwrap_or_default();
 
     assert_eq!(
@@ -391,6 +392,7 @@ fn a_table_answering_no_route_on_a_port_has_the_one_server_beside_the_metrics() 
             .map(|servers| servers.keys().cloned().collect::<Vec<_>>()),
         Some(vec![
             "lemonfiber".to_owned(),
+            "lemonfiber-http".to_owned(),
             "lemonfiber-metrics".to_owned()
         ])
     );
