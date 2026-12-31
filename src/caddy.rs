@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use lemonfiber_adapter_kit::endpoint::Endpoint;
-use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared};
+use lemonfiber_adapter_kit::guarding::{own, sentence, Part};
+use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared, LARGEST};
 use lemonfiber_ports::http::{Http, Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
 use serde_json::Value;
@@ -58,6 +59,12 @@ pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes 
 /// The directory beside the configuration that somebody's files are kept in, numbered where
 /// one of that name is there.
 const KEPT: &str = "mine";
+
+/// What copies the configuration to the directory named after it.
+const COPYING: &str = " && cp config/caddy/caddy.json config/caddy/";
+
+/// What moves the record to the directory named after it.
+const MOVING: &str = " && mv config/caddy/routing.json config/caddy/";
 
 /// One Caddy, told what to serve through its configuration directory.
 pub struct Caddy {
@@ -97,6 +104,7 @@ impl Caddy {
     /// nothing: only a port no connection is made to says so, not one that takes the
     /// connection and is slow to answer or breaks off.
     async fn running(&self) -> Result<Option<Stated>, Failure> {
+        lemonfiber_adapter_kit::presented(self.token.secret());
         self.serving.send(&get(self.serving.url("/"))).await?;
         let mut asked = get(format!("{}{}", crate::adapter::STATING, stating::PATH));
         asked
@@ -123,19 +131,23 @@ impl Caddy {
     }
 
     /// What `file` holds, or none where it is not there.
-    async fn read(&self, file: &str) -> Result<Option<Vec<u8>>, Failure> {
+    async fn read(&self, file: &'static str) -> Result<Option<Vec<u8>>, Failure> {
         Shared::at(&self.directory)
-            .read(&SharedName::new(file).map_err(unshared)?)
+            .read(&SharedName::new(file).map_err(|why| unshared(file, &why))?)
             .await
-            .map_err(unshared)
+            .map_err(|why| unshared(file, &why))
     }
 
     /// Write `contents` to `file` in Caddy's configuration directory, in one step.
-    async fn put(&self, file: &str, contents: Vec<u8>) -> Result<(), Failure> {
+    async fn put(&self, file: &'static str, contents: Vec<u8>) -> Result<(), Failure> {
         Shared::at(&self.directory)
-            .write(&SharedName::new(file).map_err(unshared)?, contents, MODE)
+            .write(
+                &SharedName::new(file).map_err(|why| unshared(file, &why))?,
+                contents,
+                MODE,
+            )
             .await
-            .map_err(unshared)
+            .map_err(|why| unshared(file, &why))
     }
 
     /// How far the table last written stands in Caddy's configuration directory.
@@ -167,27 +179,40 @@ impl Caddy {
     /// is said of it, and the command that has lemonfiber write the routes again and keeps
     /// what somebody wrote. Caddy's configuration is copied and not moved, so a Caddy that
     /// starts before the routes are written still has one.
-    async fn theirs(&self, what: &str) -> Failure {
-        let mut kept = KEPT.to_owned();
+    async fn theirs(&self, what: &'static str) -> Failure {
+        let mut kept = vec![Part::Own(KEPT)];
+        let mut name = KEPT.to_owned();
         for next in 2_u32.. {
-            if !self.holds(&kept).await {
+            if !self.holds(&name).await {
                 break;
             }
-            kept = format!("{KEPT}-{next}");
+            name = format!("{KEPT}-{next}");
+            kept = vec![Part::Own(KEPT), Part::Own("-"), Part::Number(next.into())];
         }
-        let copying = if self.holds(CONFIGURATION).await {
-            format!(" && cp config/caddy/{CONFIGURATION} config/caddy/{kept}/")
-        } else {
-            String::new()
-        };
+        let mut said = vec![
+            Part::Own(what),
+            Part::Own(
+                " To keep your change, leave it. To have lemonfiber write the routes again and \
+                 keep your files in config/caddy/",
+            ),
+        ];
+        said.extend(&kept);
+        said.push(Part::Own(
+            ", run this in lemonfiber's stack directory, and then `lemonfiber seed`: `mkdir \
+             config/caddy/",
+        ));
+        said.extend(&kept);
+        if self.holds(CONFIGURATION).await {
+            said.push(Part::Own(COPYING));
+            said.extend(&kept);
+            said.push(Part::Own("/"));
+        }
+        said.push(Part::Own(MOVING));
+        said.extend(&kept);
+        said.push(Part::Own("/`."));
         Failure::Disallowed {
             service: SERVICE.to_owned(),
-            detail: format!(
-                "{what} To keep your change, leave it. To have lemonfiber write the routes \
-                 again and keep your files in config/caddy/{kept}, run this in lemonfiber's \
-                 stack directory, and then `lemonfiber seed`: `mkdir config/caddy/{kept}\
-                 {copying} && mv config/caddy/{TABLE} config/caddy/{kept}/`."
-            ),
+            detail: sentence(&said),
         }
     }
 
@@ -229,7 +254,7 @@ fn unrouted(tls: Tls) -> Routing {
 
 /// The configuration Caddy loads to serve `table`, before it states it.
 fn configured(table: &Routing) -> Result<Value, Failure> {
-    config::rendered(table).map_err(|why| refused(&said(&why)))
+    config::rendered(table).map_err(|why| refused(said(&why)))
 }
 
 /// A plain `GET` of `url`.
@@ -256,7 +281,7 @@ impl Proxying for Caddy {
         self.put(CONFIGURATION, configuration).await?;
         match self.standing().await? {
             Standing::Written(written) if &written == table => Ok(Applied::OnRestart),
-            _ => Err(refused("the table written reads back as another")),
+            _ => Err(refused(own("the table written reads back as another"))),
         }
     }
 
@@ -291,16 +316,28 @@ impl Proxying for Caddy {
 /// What a refusal of the table says.
 fn said(why: &Refused) -> String {
     match why {
-        Refused::Outside => "its certificate or key is named as no plain file beneath the \
-                             proxy's configuration directory"
-            .to_owned(),
-        Refused::Unnamed(name) => format!("{name:?} is not a plain DNS name"),
-        Refused::Twice(name) => format!("{name:?} is the name of two routes"),
-        Refused::Unhosted(host) => format!("{host:?} is not a DNS name or an IPv4 address"),
-        Refused::Unported(port) => format!("{port} is not a port a service answers on"),
-        Refused::Shared(port) => {
-            format!("{port} is a port two routes, or a route and Caddy itself, answer on")
+        Refused::Outside => sentence(&[Part::Own(
+            "its certificate or key is named as no plain file beneath the proxy's \
+             configuration directory",
+        )]),
+        Refused::Unnamed(name) => {
+            sentence(&[Part::Asked(name), Part::Own(" is not a plain DNS name")])
         }
+        Refused::Twice(name) => {
+            sentence(&[Part::Asked(name), Part::Own(" is the name of two routes")])
+        }
+        Refused::Unhosted(host) => sentence(&[
+            Part::Asked(host),
+            Part::Own(" is not a DNS name or an IPv4 address"),
+        ]),
+        Refused::Unported(port) => sentence(&[
+            Part::Number(u64::from(*port)),
+            Part::Own(" is not a port a service answers on"),
+        ]),
+        Refused::Shared(port) => sentence(&[
+            Part::Number(u64::from(*port)),
+            Part::Own(" is a port two routes, or a route and Caddy itself, answer on"),
+        ]),
     }
 }
 
@@ -312,21 +349,33 @@ fn unavailable() -> Failure {
 }
 
 /// A refusal saying `detail`.
-fn refused(detail: &str) -> Failure {
+fn refused(detail: String) -> Failure {
     Failure::Refused {
         service: SERVICE.to_owned(),
-        detail: detail.to_owned(),
+        detail,
     }
 }
 
-/// A file in Caddy's configuration directory that could not be reached: a link or a
-/// file that is not plain is refused by name, and a directory that is not there to read
-/// or write leaves Caddy unavailable.
-fn unshared(why: Unshared) -> Failure {
-    match why {
-        Unshared::Failed(..) => unavailable(),
-        refusal => refused(&refusal.to_string()),
-    }
+/// `file` in Caddy's configuration directory that could not be reached: one that is a link, not
+/// plain or too large is refused by its name, so is a directory that is none, and one that is
+/// not there to read or write leaves Caddy unavailable.
+fn unshared(file: &'static str, why: &Unshared) -> Failure {
+    let said: &[Part<'_>] = match why {
+        Unshared::Failed(..) => return unavailable(),
+        Unshared::Large(_) => &[
+            Part::Own(file),
+            Part::Own(" is larger than "),
+            Part::Number(LARGEST),
+            Part::Own(" bytes"),
+        ],
+        Unshared::Linked(name) if name.starts_with(file) => {
+            &[Part::Own(file), Part::Own(" is a link or not a plain file")]
+        }
+        Unshared::Linked(_) | Unshared::Named(_) => &[Part::Own(
+            "its configuration directory is a link or not a directory",
+        )],
+    };
+    refused(sentence(said))
 }
 
 #[cfg(test)]

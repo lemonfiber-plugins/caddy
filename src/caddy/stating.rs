@@ -42,6 +42,12 @@ impl Token {
         Self(hex(hmac::sign(&key, PURPOSE).as_ref()))
     }
 
+    /// The token itself.
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+
     /// The `Authorization` header presenting it, which Caddy writes in no log.
     #[must_use]
     pub fn header(&self) -> String {
