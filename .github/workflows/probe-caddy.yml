@@ -1,0 +1,41 @@
+name: probe-caddy
+on:
+  push:
+    branches: [probe/caddy]
+permissions:
+  contents: read
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -q -t caddy-adapter:check .
+      - name: Against the pinned Caddy
+        run: |
+          set -euo pipefail
+          image="$(sed -n 's/^image *= *"\(.*\)"/\1/p' plugin.toml | head -1)@$(sed -n 's/^digest *= *"\(.*\)"/\1/p' plugin.toml | head -1)"
+          w="$(mktemp -d)"; mkdir "$w/caddy" "$w/config"; cp config/caddy/* "$w/caddy/"; chmod -R a+rX "$w/caddy"
+          head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$w/config/lemonfiber.key"; chmod 600 "$w/config/lemonfiber.key"; k="$(cat "$w/config/lemonfiber.key")"
+          docker network create probe-net >/dev/null
+          docker run -d --name caddy --network probe-net -v "$w/caddy:/etc/caddy:ro" --entrypoint caddy "$image" run --config /etc/caddy/caddy.json >/dev/null
+          docker run -d --name caddy-adapter --network probe-net --user "$(id -u):$(id -g)" --read-only --cap-drop ALL -p 127.0.0.1:18088:8080 -v "$w/config:/config:ro" -v "$w/caddy:/caddy" caddy-adapter:check >/dev/null
+          ask() { curl -s -m 20 -w ' [%{http_code}]\n' -X POST -H "Authorization: Bearer $k" -H 'content-type: application/json' -d "$2" "http://127.0.0.1:18088/lemonfiber/proxy.front/v1/$1"; }
+          one='{"table":{"tls":"automatic","routes":[{"name":"watch.home.local","host":"door","port":8096}]}}'
+          two='{"table":{"tls":"automatic","routes":[{"name":"watch.home.local","host":"door","port":8096},{"name":"new.home.local","host":"new","port":80}]}}'
+          sleep 5
+          echo "at install:"; ask routing '{}'
+          echo "apply one:"; ask apply "$one"; echo "not restarted:"; ask routing '{}' | tee r0; grep -q '"routes":\[\]' r0
+          docker restart caddy >/dev/null; sleep 4; echo "restarted:"; ask routing '{}' | tee r1; grep -q watch.home r1
+          echo "apply two:"; ask apply "$two"; echo "not restarted:"; ask routing '{}' | tee r2; grep -q watch.home r2; ! grep -q new.home r2
+          docker restart caddy >/dev/null; sleep 4; echo "restarted:"; ask routing '{}' | tee r3; grep -q new.home r3
+          echo "a neighbour without the token:"; docker run --rm --network probe-net docker.io/curlimages/curl:8.16.0 -s -w '[%{http_code}]\n' http://caddy:9181/lemonfiber/table | tee r4; [ "$(cat r4)" = "[404]" ]
+          t="$(jq -r '.apps.http.servers["lemonfiber-table"].routes[0].match[0].header.Authorization[0]' "$w/caddy/caddy.json")"
+          echo "with it:"; docker run --rm --network probe-net docker.io/curlimages/curl:8.16.0 -s -H "Authorization: $t" http://caddy:9181/lemonfiber/table | base64 -d | jq -c 'del(.configuration)'
+          ! docker logs caddy 2>&1 | grep -F "${t#Bearer }"
+          docker port caddy | tee r5; [ ! -s r5 ]
+          docker stop caddy >/dev/null; echo "stopped:"; ask routing '{}' | tee r6; ! grep -q '"routes"' r6
+      - if: failure()
+        run: docker logs caddy 2>&1 | tail -20; docker logs caddy-adapter 2>&1 | tail
