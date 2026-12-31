@@ -13,6 +13,7 @@ requirement = [
   { id = "F14-R1", state = "open" },
   { id = "F14-R7", state = "open" },
   { id = "ARCH-R520", state = "partial", evidence = ["src/caddy/config.rs", "src/caddy/config/tests.rs::a_route_answered_on_a_port_is_a_plain_http_server_of_its_own_forwarding_everything"] },
+  { id = "D6-R29", state = "done", evidence = ["src/caddy/config.rs::pub fn logging", "src/caddy/config/tests.rs::no_address_asked_for_is_written_in_the_log", "tests/no-address-in-the-log.sh"] },
   { id = "B1-R22", state = "partial", evidence = ["plugin.toml"] },
   { id = "ARCH-R988", state = "partial", evidence = ["tests/conformance.rs::every_case_the_manifest_declares_passes_the_judge_the_core_reads_recordings_with", "tests/conformance.rs::the_adapter_says_it_speaks_each_contract_exactly_as_the_manifest_names_it"] },
 ]
