@@ -37,10 +37,7 @@ async fn serve(settings: &Settings) -> Result<(), String> {
     let caddy = Caddy::at(
         std::path::Path::new(&settings.upstream),
         Endpoint::new(web.clone(), caddy_adapter::adapter::SERVING, SERVICE),
-        (
-            Endpoint::new(web, caddy_adapter::adapter::STATING, SERVICE),
-            Token::of(&key),
-        ),
+        (web, Token::of(&key)),
     );
     let listener = tokio::net::TcpListener::bind(&settings.listen)
         .await

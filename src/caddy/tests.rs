@@ -59,7 +59,7 @@ fn keyed<F: Fn() -> String + Send + Sync + 'static>(
     Caddy::at(
         directory,
         Endpoint::new(http.clone(), SERVING, SERVICE),
-        (Endpoint::new(http, STATING, SERVICE), Token::of(key)),
+        (http, Token::of(key)),
     )
 }
 
@@ -181,6 +181,46 @@ async fn a_caddy_that_does_not_run_is_unavailable_and_not_one_without_routes() {
     let stopped = restarted(&directory.0, false).routing().await;
 
     assert!(matches!(stopped, Err(Failure::Unavailable { .. })));
+}
+
+/// A Caddy whose table is not answered, for why it holds.
+struct Late(Unreachable);
+
+#[async_trait::async_trait]
+impl Http for Late {
+    async fn send(&self, _request: &Request) -> Result<Response, Unreachable> {
+        Err(self.0.clone())
+    }
+}
+
+/// A Caddy that answers and is slow to say what it runs is not one that states no table, for
+/// which it would be written and started again.
+#[tokio::test]
+async fn a_table_answered_too_late_is_not_one_that_is_not_stated() {
+    let directory = Directory::new("late");
+    let caddy = caddy(&directory.0);
+    assert!(caddy.apply(&table()).await.is_ok());
+    let refused = Unreachable::once(STATING, "no answer");
+    let late = Unreachable {
+        connected: true,
+        ..refused.clone()
+    };
+    let asked = |why| {
+        Caddy::at(
+            &directory.0,
+            Endpoint::new(Arc::new(Plain(Some(String::new))), SERVING, SERVICE),
+            (Arc::new(Late(why)), Token::of("key")),
+        )
+    };
+
+    assert!(matches!(
+        asked(late).routing().await,
+        Err(Failure::Unavailable { .. })
+    ));
+    assert_eq!(
+        asked(refused).routing().await.ok(),
+        Some(unrouted(Tls::Automatic))
+    );
 }
 
 /// A Caddy installed before its configuration stated its table runs one that states none: it

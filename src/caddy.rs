@@ -17,11 +17,12 @@ pub mod stating;
 pub mod written;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared};
-use lemonfiber_ports::http::{Method, Request};
+use lemonfiber_ports::http::{Http, Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
 use serde_json::Value;
 
@@ -59,15 +60,19 @@ pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes 
 pub struct Caddy {
     directory: PathBuf,
     serving: Endpoint,
-    stating: Endpoint,
+    stating: Arc<dyn Http>,
     token: Token,
 }
 
 impl Caddy {
     /// The Caddy whose configuration directory is shared at `directory`, serving plain
-    /// HTTP at `serving` and stating the table it runs at `stating` to `token`.
+    /// HTTP at `serving` and asked over `stating` for the table it runs, to `token`.
     #[must_use]
-    pub fn at(directory: &Path, serving: Endpoint, (stating, token): (Endpoint, Token)) -> Self {
+    pub fn at(
+        directory: &Path,
+        serving: Endpoint,
+        (stating, token): (Arc<dyn Http>, Token),
+    ) -> Self {
         Self {
             directory: directory.to_path_buf(),
             serving,
@@ -86,15 +91,19 @@ impl Caddy {
     }
 
     /// What the configuration Caddy started with says of itself, or none where it says
-    /// nothing.
+    /// nothing: only a port no connection is made to says so, not one that takes the
+    /// connection and is slow to answer or breaks off.
     async fn running(&self) -> Result<Option<Stated>, Failure> {
         self.serving.send(&get(self.serving.url("/"))).await?;
-        let mut asked = get(self.stating.url(stating::PATH));
+        let mut asked = get(format!("{}{}", crate::adapter::STATING, stating::PATH));
         asked
             .headers
             .push(("Authorization".to_owned(), self.token.header()));
-        let answered = self.stating.send(&asked).await.ok();
-        Ok(answered.and_then(|answered| Stated::read(&answered.body)))
+        match self.stating.send(&asked).await {
+            Ok(answered) => Ok(Stated::read(&answered.body)),
+            Err(why) if why.connected => Err(unavailable()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The configuration Caddy loads to serve `table` and to state it, as it is written.
@@ -255,6 +264,13 @@ fn said(why: &Refused) -> String {
     }
 }
 
+/// Caddy not answering.
+fn unavailable() -> Failure {
+    Failure::Unavailable {
+        service: SERVICE.to_owned(),
+    }
+}
+
 /// A refusal saying `detail`.
 fn refused(detail: &str) -> Failure {
     Failure::Refused {
@@ -268,9 +284,7 @@ fn refused(detail: &str) -> Failure {
 /// or write leaves Caddy unavailable.
 fn unshared(why: Unshared) -> Failure {
     match why {
-        Unshared::Failed(..) => Failure::Unavailable {
-            service: SERVICE.to_owned(),
-        },
+        Unshared::Failed(..) => unavailable(),
         refusal => refused(&refusal.to_string()),
     }
 }
