@@ -5,32 +5,86 @@ use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_ports::http::{Http, Request, Response, Unreachable};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Route, Routing, Tls};
 
+use super::stating::{self, Stated, Token};
 use super::written::Record;
 use super::{config, unrouted, Caddy, CHANGED, CONFIGURATION, SERVICE, SHIPPED, TABLE, UNREAD};
-use crate::adapter::SERVING;
+use crate::adapter::{SERVING, STATING};
 
-/// Caddy's plain HTTP, redirecting its front where it answers and reached by nothing where
-/// it does not.
-struct Plain(bool);
+/// Caddy as it answers plain HTTP: its front redirected, and the table the configuration
+/// `runs` reads says it states, to the token that configuration names; reached by nothing
+/// where it does not run.
+struct Plain<F>(Option<F>);
 
 #[async_trait::async_trait]
-impl Http for Plain {
+impl<F: Fn() -> String + Send + Sync> Http for Plain<F> {
     async fn send(&self, request: &Request) -> Result<Response, Unreachable> {
-        if self.0 && request.url == format!("{SERVING}/") {
-            Ok(Response {
-                status: 308,
-                headers: Vec::new(),
-                body: String::new(),
-            })
-        } else {
-            Err(Unreachable::once(&request.url, "connection refused"))
+        let refused = || Unreachable::once(&request.url, "connection refused");
+        let runs = self.0.as_ref().ok_or_else(refused)?();
+        let answer = |status, body: &str| Response {
+            status,
+            headers: Vec::new(),
+            body: body.to_owned(),
+        };
+        if request.url == format!("{SERVING}/") {
+            return Ok(answer(308, ""));
         }
+        assert_eq!(request.url, format!("{STATING}{}", stating::PATH));
+        let runs: serde_json::Value = serde_json::from_str(&runs).unwrap_or_default();
+        let server = runs
+            .pointer("/apps/http/servers")
+            .and_then(|servers| servers.get(stating::SERVER))
+            .ok_or_else(refused)?;
+        let text = |at: &str| server.pointer(at).and_then(serde_json::Value::as_str);
+        let named = text("/routes/0/match/0/header/Authorization/0");
+        let shown = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Authorization");
+        Ok(if named == shown.map(|(_, token)| token.as_str()) {
+            answer(200, text("/routes/0/handle/0/body").unwrap_or_default())
+        } else {
+            answer(404, "")
+        })
     }
 }
 
-/// Where Caddy serves plain HTTP, answering where `answers`.
-pub(crate) fn serving(answers: bool) -> Endpoint {
-    Endpoint::new(Arc::new(Plain(answers)), SERVING, SERVICE)
+/// The Caddy at `directory` running the configuration `runs` reads, and none running where
+/// there is none, its adapter keyed with `key`.
+fn keyed<F: Fn() -> String + Send + Sync + 'static>(
+    directory: &Path,
+    runs: Option<F>,
+    key: &str,
+) -> Caddy {
+    let http = Arc::new(Plain(runs));
+    Caddy::at(
+        directory,
+        Endpoint::new(http.clone(), SERVING, SERVICE),
+        (Endpoint::new(http, STATING, SERVICE), Token::of(key)),
+    )
+}
+
+/// The Caddy at `directory`, restarted by whoever writes its configuration, where it runs.
+pub(crate) fn restarted(directory: &Path, runs: bool) -> Caddy {
+    let at = directory.join(CONFIGURATION);
+    let read = move || std::fs::read_to_string(&at).unwrap_or_default();
+    keyed(directory, runs.then_some(read), "key")
+}
+
+/// What a Caddy that is started again on its own runs.
+type Runs = Arc<std::sync::Mutex<String>>;
+
+/// The Caddy at `directory` running what `runs` holds, its adapter keyed with `key`.
+fn started(directory: &Path, runs: &Runs, key: &str) -> Caddy {
+    let held = Arc::clone(runs);
+    let read = move || held.lock().map(|held| held.clone()).unwrap_or_default();
+    keyed(directory, Some(read), key)
+}
+
+/// The Caddy at `directory` started again: `runs` holds what is there now.
+fn start(directory: &Directory, runs: &Runs) {
+    if let Ok(mut held) = runs.lock() {
+        *held = directory.file(CONFIGURATION);
+    }
 }
 
 /// A configuration directory of its own, removed when dropped.
@@ -68,7 +122,7 @@ fn table() -> Routing {
 }
 
 fn caddy(directory: &Path) -> Caddy {
-    Caddy::at(directory, serving(true))
+    restarted(directory, true)
 }
 
 #[tokio::test]
@@ -76,7 +130,7 @@ async fn it_answers_only_while_its_directory_is_there_and_caddy_answers_plain_ht
     let directory = Directory::new("answering");
 
     assert!(caddy(&directory.0).answers().await);
-    assert!(!Caddy::at(&directory.0, serving(false)).answers().await);
+    assert!(!restarted(&directory.0, false).answers().await);
 }
 
 #[tokio::test]
@@ -89,12 +143,100 @@ async fn a_table_applied_is_written_as_caddys_configuration_and_reads_back() {
         Ok(Applied::OnRestart)
     ));
 
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&directory.file(CONFIGURATION)).ok(),
-        config::rendered(&table()).ok()
-    );
+    let mut written: serde_json::Value =
+        serde_json::from_str(&directory.file(CONFIGURATION)).unwrap_or_default();
+    let stating = written
+        .pointer_mut("/apps/http/servers")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|servers| servers.remove(stating::SERVER));
+    assert!(stating.is_some());
+    assert_eq!(Some(written), config::rendered(&table()).ok());
     assert_eq!(caddy.routing().await.ok(), Some(table()));
     assert!(!directory.file(TABLE).is_empty());
+}
+
+/// The core applies a table where another is answered, so a restart that did not come through
+/// is owed until Caddy runs the one written.
+#[tokio::test]
+async fn a_caddy_not_started_again_answers_the_table_it_still_serves() {
+    let directory = Directory::new("owed");
+    let runs = Runs::default();
+    let caddy = started(&directory.0, &runs, "key");
+    assert!(caddy.apply(&table()).await.is_ok());
+    start(&directory, &runs);
+    assert_eq!(caddy.routing().await.ok(), Some(table()));
+
+    assert!(caddy.apply(&grown()).await.is_ok());
+
+    assert_eq!(caddy.routing().await.ok(), Some(table()));
+    start(&directory, &runs);
+    assert_eq!(caddy.routing().await.ok(), Some(grown()));
+}
+
+#[tokio::test]
+async fn a_caddy_that_does_not_run_is_unavailable_and_not_one_without_routes() {
+    let directory = Directory::new("stopped");
+    assert!(caddy(&directory.0).apply(&table()).await.is_ok());
+
+    let stopped = restarted(&directory.0, false).routing().await;
+
+    assert!(matches!(stopped, Err(Failure::Unavailable { .. })));
+}
+
+/// A Caddy installed before its configuration stated its table runs one that states none: it
+/// is written again, and answers its table once it has started with it.
+#[tokio::test]
+async fn a_configuration_that_states_no_table_is_written_again_until_caddy_runs_it() {
+    let directory = Directory::new("unstated");
+    let before = config::rendered(&table()).unwrap_or_default().to_string();
+    let runs = Runs::new(std::sync::Mutex::new(before.clone()));
+    let record = serde_json::to_string(&Record::of(table(), before.as_bytes(), None)).ok();
+    put(&directory, &(record, Some(before)));
+    let caddy = started(&directory.0, &runs, "key");
+
+    for _ in 0..2 {
+        assert_eq!(caddy.routing().await.ok(), Some(unrouted(Tls::Automatic)));
+        assert!(caddy.apply(&table()).await.is_ok());
+    }
+
+    start(&directory, &runs);
+    assert_eq!(caddy.routing().await.ok(), Some(table()));
+}
+
+/// The configuration one key had written states the table to that key's token alone.
+#[tokio::test]
+async fn a_key_changed_since_has_the_table_written_again() {
+    let directory = Directory::new("rekeyed");
+    let runs = Runs::default();
+    assert!(started(&directory.0, &runs, "key")
+        .apply(&table())
+        .await
+        .is_ok());
+    start(&directory, &runs);
+    let caddy = started(&directory.0, &runs, "another");
+
+    assert_eq!(caddy.routing().await.ok(), Some(unrouted(Tls::Automatic)));
+    assert!(caddy.apply(&table()).await.is_ok());
+    start(&directory, &runs);
+
+    assert_eq!(caddy.routing().await.ok(), Some(table()));
+}
+
+/// The table is the one wanted and what serves it is not, so the core has to write it again.
+#[tokio::test]
+async fn a_table_served_by_a_configuration_written_otherwise_is_written_again() {
+    let directory = Directory::new("served-otherwise");
+    let runs = Runs::default();
+    let caddy = started(&directory.0, &runs, "key");
+    assert!(caddy.apply(&table()).await.is_ok());
+    let otherwise = Stated::of(&table(), &serde_json::json!({})).server(&Token::of("key"));
+    if let Ok(mut held) = runs.lock() {
+        let mut servers = serde_json::Map::new();
+        servers.insert(stating::SERVER.to_owned(), otherwise);
+        *held = serde_json::json!({ "apps": { "http": { "servers": servers } } }).to_string();
+    }
+
+    assert_eq!(caddy.routing().await.ok(), Some(unrouted(Tls::Automatic)));
 }
 
 #[tokio::test]
@@ -305,7 +447,7 @@ fn shipped() -> Option<String> {
 }
 
 /// Every state lemonfiber itself leaves the files in with [`grown`] written last, and what
-/// each answers: the write of it over [`table`] cut off before the first file, between the
+/// each answers from a Caddy that runs what is there: the write of it over [`table`] cut off before the first file, between the
 /// two and after the second, the plugin removed and installed again, and the configuration
 /// gone.
 async fn own_states(directory: &Directory) -> Vec<(Files, Routing)> {
@@ -318,7 +460,7 @@ async fn own_states(directory: &Directory) -> Vec<(Files, Routing)> {
     let unfinished = unrouted(grown().tls);
     vec![
         (old.clone(), table()),
-        ((new.0.clone(), old.1), unfinished.clone()),
+        ((new.0.clone(), old.1), table()),
         (new.clone(), grown()),
         ((new.0.clone(), shipped()), unfinished.clone()),
         ((new.0, None), unfinished),
@@ -386,7 +528,7 @@ async fn a_write_cut_off_over_one_cut_off_is_finished_by_the_next() {
         assert_eq!(caddy.routing().await.ok(), Some(next));
         let record = files(&directory).0;
         put(&directory, &(record, held.clone()));
-        assert!(caddy.routing().await.is_ok_and(|now| now.routes.is_empty()));
+        assert_eq!(caddy.routing().await.ok(), Some(table()));
     }
 }
 

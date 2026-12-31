@@ -5,11 +5,15 @@
 //! reads. Caddy takes a table once it starts again, so `apply` and `reload` answer that
 //! it is in force on a restart, which the core then makes.
 //!
-//! A configuration that is lemonfiber's own but not the one of the table last written, as a
-//! write cut off or a plugin removed and installed again leaves it, answers no route, so
-//! the core applies the table again. One changed by hand is refused and never written over.
+//! `routing` answers the table Caddy runs, which Caddy states itself: where a restart did
+//! not come through that is the one before, so the core applies the one it wants again. A
+//! Caddy that does not answer is unavailable. It answers no route where none was written,
+//! where Caddy started with a configuration that states no table, and where it runs the
+//! table last written by a configuration other than the one there now, so the core applies
+//! the table again. A configuration changed by hand is refused and never written over.
 
 pub mod config;
+pub mod stating;
 pub mod written;
 
 use std::path::{Path, PathBuf};
@@ -19,8 +23,10 @@ use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared};
 use lemonfiber_ports::http::{Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
+use serde_json::Value;
 
 use self::config::Refused;
+use self::stating::{Stated, Token};
 use self::written::Record;
 
 /// What a failure names Caddy as.
@@ -53,16 +59,20 @@ pub const UNREAD: &str = "config/caddy/routing.json is not as lemonfiber writes 
 pub struct Caddy {
     directory: PathBuf,
     serving: Endpoint,
+    stating: Endpoint,
+    token: Token,
 }
 
 impl Caddy {
     /// The Caddy whose configuration directory is shared at `directory`, serving plain
-    /// HTTP at `serving`.
+    /// HTTP at `serving` and stating the table it runs at `stating` to `token`.
     #[must_use]
-    pub fn at(directory: &Path, serving: Endpoint) -> Self {
+    pub fn at(directory: &Path, serving: Endpoint, (stating, token): (Endpoint, Token)) -> Self {
         Self {
             directory: directory.to_path_buf(),
             serving,
+            stating,
+            token,
         }
     }
 
@@ -72,7 +82,32 @@ impl Caddy {
         let held = tokio::fs::metadata(&self.directory)
             .await
             .is_ok_and(|held| held.is_dir());
-        held && self.serving.send(&front(&self.serving)).await.is_ok()
+        held && self.serving.send(&get(self.serving.url("/"))).await.is_ok()
+    }
+
+    /// What the configuration Caddy started with says of itself, or none where it says
+    /// nothing.
+    async fn running(&self) -> Result<Option<Stated>, Failure> {
+        self.serving.send(&get(self.serving.url("/"))).await?;
+        let mut asked = get(self.stating.url(stating::PATH));
+        asked
+            .headers
+            .push(("Authorization".to_owned(), self.token.header()));
+        let answered = self.stating.send(&asked).await.ok();
+        Ok(answered.and_then(|answered| Stated::read(&answered.body)))
+    }
+
+    /// The configuration Caddy loads to serve `table` and to state it, as it is written.
+    fn rendered(&self, table: &Routing) -> Result<Vec<u8>, Failure> {
+        let mut configuration = configured(table)?;
+        let stated = Stated::of(table, &configuration).server(&self.token);
+        if let Some(servers) = configuration
+            .pointer_mut("/apps/http/servers")
+            .and_then(Value::as_object_mut)
+        {
+            servers.insert(stating::SERVER.to_owned(), stated);
+        }
+        Ok(serde_json::to_vec_pretty(&configuration).unwrap_or_default())
     }
 
     /// What `file` holds, or none where it is not there.
@@ -105,11 +140,13 @@ impl Caddy {
             return Err(refused(CHANGED));
         }
         let table = record.table();
-        Ok(if wrote && rendered(&table).is_ok_and(|now| now == held) {
-            Standing::Written(table)
-        } else {
-            Standing::Unfinished(table)
-        })
+        Ok(
+            if wrote && self.rendered(&table).is_ok_and(|now| now == held) {
+                Standing::Written(table)
+            } else {
+                Standing::Unfinished(table)
+            },
+        )
     }
 
     /// The configuration a write replaces, or none where there is no plain file there.
@@ -141,18 +178,16 @@ fn unrouted(tls: Tls) -> Routing {
     }
 }
 
-/// The configuration Caddy loads to serve `table`, as it is written.
-fn rendered(table: &Routing) -> Result<Vec<u8>, Failure> {
-    config::rendered(table)
-        .map(|configuration| serde_json::to_vec_pretty(&configuration).unwrap_or_default())
-        .map_err(|why| refused(&said(&why)))
+/// The configuration Caddy loads to serve `table`, before it states it.
+fn configured(table: &Routing) -> Result<Value, Failure> {
+    config::rendered(table).map_err(|why| refused(&said(&why)))
 }
 
-/// A plain `GET` of the front of what `serving` reaches.
-fn front(serving: &Endpoint) -> Request {
+/// A plain `GET` of `url`.
+fn get(url: String) -> Request {
     Request {
         method: Method::Get,
-        url: serving.url("/"),
+        url,
         headers: Vec::new(),
         body: None,
         pinned: None,
@@ -163,25 +198,36 @@ fn front(serving: &Endpoint) -> Request {
 #[async_trait]
 impl Proxying for Caddy {
     async fn apply(&self, table: &Routing) -> Result<Applied, Failure> {
-        let configuration = rendered(table)?;
+        let configuration = self.rendered(table)?;
         self.standing().await?;
         let replaced = self.replaced().await?;
         let record = Record::of(table.clone(), &configuration, replaced.as_deref());
         self.put(TABLE, serde_json::to_vec(&record).unwrap_or_default())
             .await?;
         self.put(CONFIGURATION, configuration).await?;
-        if &self.routing().await? == table {
-            Ok(Applied::OnRestart)
-        } else {
-            Err(refused("the table written reads back as another"))
+        match self.standing().await? {
+            Standing::Written(written) if &written == table => Ok(Applied::OnRestart),
+            _ => Err(refused("the table written reads back as another")),
         }
     }
 
     async fn routing(&self) -> Result<Routing, Failure> {
-        Ok(match self.standing().await? {
-            Standing::Unwritten => unrouted(Tls::Automatic),
-            Standing::Written(table) => table,
-            Standing::Unfinished(table) => unrouted(table.tls),
+        let (table, whole) = match self.standing().await? {
+            Standing::Unwritten => return Ok(unrouted(Tls::Automatic)),
+            Standing::Written(table) => (table, true),
+            Standing::Unfinished(table) => (table, false),
+        };
+        let Some(running) = self.running().await? else {
+            return Ok(unrouted(table.tls));
+        };
+        if running.table != table {
+            return Ok(running.table);
+        }
+        let current = configured(&table).is_ok_and(|now| Stated::of(&table, &now) == running);
+        Ok(if whole && current {
+            table
+        } else {
+            unrouted(table.tls)
         })
     }
 

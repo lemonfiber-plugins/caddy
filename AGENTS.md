@@ -47,12 +47,20 @@ says how the catalogue pins this repository and how lemonfiber carries it.
   (`ARCH-R341`), so the core restarts Caddy to take a table up.
 - **`routing.json` is written first and holds digests** of the configuration
   being written and of the one it replaces. A `caddy.json` that is either, or
-  the one the plugin ships, is lemonfiber's own: where it is not the one of the
-  table last written, `routing` answers no route, so the core applies the table
-  again. Anything else was changed by hand: it is refused, never written over,
+  the one the plugin ships, is lemonfiber's own. Anything else was changed by hand: it is refused, never written over,
   and the refusal says how to go on, which is to delete `routing.json`. The
   shipped file is built into the adapter, so the image is built from `config`
   too.
+- **`routing` answers the table Caddy runs**, not the one on disk. Each
+  configuration written carries its table in a server of its own on 9181, which
+  Caddy answers at `/lemonfiber/table` to a token derived from the plugin's key
+  and as not found to anyone else: every service behind a route shares a network
+  with Caddy, and the port is published nowhere. After a restart that did not
+  come through that is the table before, so the core applies its own again. A
+  Caddy that does not answer is unavailable. `routing` answers no route where
+  nothing was written, where Caddy runs a configuration that states no table,
+  and where it runs the table by a configuration other than the one there now,
+  so the core writes it again. A table naming 9181 as a `lan` port is refused.
 - **Caddy answers its metrics on 9180 alone**, a server of their own with one
   path, which lemonfiber publishes on loopback and no route is made to. A
   table naming 9180 as a `lan` port is refused. `caddy_reverse_proxy_upstreams_healthy`
