@@ -47,8 +47,11 @@ says how the catalogue pins this repository and how lemonfiber carries it.
   (`ARCH-R341`), so the core restarts Caddy to take a table up.
 - **`routing.json` is written first and holds digests** of the configuration
   being written and of the one it replaces. A `caddy.json` that is either, or
-  the one the plugin ships, is lemonfiber's own. Anything else was changed by hand: it is refused, never written over,
-  and the refusal says how to go on, which is to delete `routing.json`. The
+  the one the plugin ships, is lemonfiber's own. Anything else was changed by hand:
+  it is answered `disallowed` and never written over, and what is said ends in the
+  command that keeps both files in a directory of their own, after which a seed
+  writes them again. It copies `caddy.json` and moves only the record, so a Caddy
+  that starts in between has a configuration. The
   shipped file is built into the adapter, so the image is built from `config`
   too.
 - **`routing` answers the table Caddy runs**, not the one on disk. Each
